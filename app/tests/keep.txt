@@ -9,13 +9,13 @@ tap EDIT
 tap EDIT
 tap EDIT
 wait 200
-expect page 13
+expect page 14
 turn K1 -10
 turn K4 12
 tapkey w3
 tap EDIT
 wait 200
-expect page 19
+expect page 20
 tapkey w1
 turn K3 5
 turn ALGO 2

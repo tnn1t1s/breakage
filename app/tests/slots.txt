@@ -1,26 +1,46 @@
-# The PRESET slots: PRESET picks one (the slots on the screen); SAVE held a second stores the settings now in it,
-# SAVE loads it (stopped at once; playing at the next two-bar line, its keys a beat ahead); an empty slot loads
-# nothing; SAVE with the slots not on the screen only shows them
+# The PRESET slots: SAVE opens their page (SAVE again: back); there white keys 1..8 load a slot (stopped at once;
+# playing at GLO's LOAD bar line, 2 bars at first, its keys a beat ahead); SAVE held with a white key stores in that
+# slot; SAVE held alone a second stores in the slot picked (PRESET's, or the one loaded last); a tap of SAVE never
+# loads; an empty slot loads nothing
 wait 300
 expect slots 0
-expect slot 1
-turn PRESET 2
-wait 200
-expect slot 3
-shot p0_empty.png
+tap SAVE
+wait 100
+expect page 35
+shot p0_page.png
+tap SAVE
+wait 100
+expect page 0
+# SAVE held + key 3: stored there
 turn K1 6
 wait 100
 expect bpm 174
 press SAVE
-wait 1200
+wait 100
+tapkey w2
+wait 100
 release SAVE
 wait 100
 expect slots 4
+expect slot 3
+expect slotnow 3
+expect page 35
 shot p1_stored.png
+# a tap of SAVE never loads: back to the page it came from, the tempo stays
+tap HOME
 turn K1 -10
 wait 100
 expect bpm 164
 tap SAVE
+wait 100
+tap SAVE
+wait 100
+expect page 0
+expect bpm 164
+# key 3 on the slots' page loads it (stopped: at once)
+tap SAVE
+wait 100
+tapkey w2
 wait 200
 expect bpm 174
 expect slotload 0
@@ -36,9 +56,9 @@ tap HOME
 turn K1 -10
 wait 100
 expect bpm 164
-turn PRESET 1
-turn PRESET -1
 tap SAVE
+wait 100
+tapkey w2
 wait 100
 expect slotload 3
 shot p2_loading.png
@@ -46,33 +66,38 @@ wait 3500
 expect slotload 0
 expect bpm 174
 expect break 0
-# stored while playing: written at the stop
+# SAVE held alone a second while playing: into the slot picked (PRESET: 4), written at the stop
 turn PRESET 1
+wait 100
+expect slot 4
 press SAVE
 wait 1200
 release SAVE
 wait 300
 expect slots 4
+expect page 35
 tap PLAY
 wait 300
 expect slots 12
+expect slotnow 4
 # an empty slot: nothing changes
-turn PRESET 1
+tap HOME
 turn K1 -4
 wait 100
 expect bpm 170
 tap SAVE
+wait 100
+tapkey w5
 wait 200
 expect bpm 170
 expect slotload 0
-# the slots gone from the screen: SAVE shows them, loads nothing
-wait 6500
-turn PRESET -2
-wait 6500
-tap SAVE
-wait 200
-expect bpm 170
-expect slot 3
-shot p3_shown.png
-wait 6500
+expect slot 6
+shot p3_empty.png
+# the keys past 8 and the black keys do nothing here
+tapkey w9
+tapkey b0
+wait 100
+expect breakvar 0
+tap HOME
+wait 100
 shot p4_main.png

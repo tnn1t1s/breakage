@@ -5,8 +5,12 @@ expect run 1
 tap PLAY
 wait 100
 expect run 0
-tap SEQ
+# SYNC (GLO's CLOCK): PLAY does not start (the DAW starts), and says so
+tap GLO
+turn K1 1
 wait 100
+expect clock 0
 tap PLAY
 wait 300
 expect run 0
+expect pop 1

@@ -58,21 +58,26 @@ def load(name):
         time.sleep(0.03)
         while i.poll():
             pass
-        for off in range(0, len(data), 120):
-            c = data[off:off + 120]
-            nib = [x for b in c for x in (b >> 4, b & 15)]
-            o.send(mido.Message("sysex", data=HDR + [0x5B, off >> 7 & 0x7F, off & 0x7F] + nib))
-            time.sleep(0.004)
-        o.send(mido.Message("sysex", data=HDR + [0x5C]))
-        end = time.time() + 3
-        while time.time() < end:
-            m = i.poll()
-            if m is None:
-                time.sleep(0.002)
-                continue
-            if m.type == "sysex" and list(m.data[:2]) == HDR and m.data[2] == 0x10:
-                print(text(m.data[3:]))
-                return
+        for attempt in range(2):
+            for off in range(0, len(data), 120):
+                c = data[off:off + 120]
+                nib = [x for b in c for x in (b >> 4, b & 15)]
+                o.send(mido.Message("sysex", data=HDR + [0x5B, off >> 7 & 0x7F, off & 0x7F] + nib))
+                time.sleep(0.035)
+            o.send(mido.Message("sysex", data=HDR + [0x5C]))
+            end = time.time() + 3
+            while time.time() < end:
+                m = i.poll()
+                if m is None:
+                    time.sleep(0.002)
+                    continue
+                if m.type == "sysex" and list(m.data[:2]) == HDR and m.data[2] == 0x10:
+                    ans = text(m.data[3:])
+                    if "ok" in ans or attempt == 1:
+                        print(ans)
+                        return
+                    break
+            time.sleep(0.05)
     sys.exit("no answer")
 
 

@@ -309,7 +309,7 @@ void bass_clock(bass_t *v, int32_t tick, float frac, float samples_per_tick)
     for (i = 0; i < v->nline; i++) {
         const bass_note_t *n = &v->line[i];
         if (n->step == (uint8_t)(s16 & 31)) {
-            bass_note(v, n->note, (uint32_t)((float)n->len * 6.0f * samples_per_tick));
+            bass_note(v, n->note + v->shift, (uint32_t)((float)n->len * 6.0f * samples_per_tick));
             break;
         }
     }

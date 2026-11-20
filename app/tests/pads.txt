@@ -7,7 +7,7 @@ tap EDIT
 tap EDIT
 tap EDIT
 wait 100
-expect page 13
+expect page 14
 expect padrest 1
 expect padsound 0
 tapkey w0
@@ -30,27 +30,27 @@ expect padvar 4
 shot p2_descend.png
 turn ALGO 1
 wait 300
-expect page 14
+expect page 15
 shot p3_osc.png
 turn K3 10
 turn ALGO 1
 wait 300
-expect page 15
+expect page 16
 shot p4_filter.png
 turn ALGO 1
 wait 300
-expect page 16
+expect page 17
 shot p5_env.png
 turn ALGO 1
 wait 3000
-expect page 17
+expect page 18
 shot p6_motion.png
 turn SELECT 1
 wait 200
 expect padsound 0
 turn ALGO 1
 wait 200
-expect page 18
+expect page 19
 turn K1 1
 turn K2 7
 turn K3 30
@@ -64,7 +64,7 @@ wait 200
 expect padsound 1
 turn ALGO 1
 wait 200
-expect page 13
+expect page 14
 wait 2000
 wavstop
 expect break 0
@@ -72,4 +72,4 @@ expect breakvar 0
 expect bassline 0
 tap EDIT
 wait 100
-expect page 19
+expect page 20

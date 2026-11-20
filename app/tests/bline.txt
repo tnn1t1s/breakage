@@ -20,7 +20,7 @@ tap EDIT
 wait 100
 tap EDIT
 wait 100
-expect page 3
+expect page 4
 tapkey w0
 wait 100
 expect bassrest 1

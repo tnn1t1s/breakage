@@ -6,7 +6,7 @@ tap EDIT
 tap EDIT
 tap EDIT
 wait 100
-expect page 6
+expect page 7
 expect sfxrest 1
 shot s0_rest.png
 wav sfx.wav
@@ -35,33 +35,33 @@ expect sfxvar 10
 shot s2_laser_stutter.png
 turn ALGO 1
 wait 200
-expect page 7
+expect page 8
 shot s3_osc.png
 turn K1 10
 turn ALGO 1
 wait 200
-expect page 8
+expect page 9
 shot s4_motion.png
 turn ALGO 1
 wait 200
-expect page 9
+expect page 10
 shot s5_tone.png
 turn ALGO 1
 wait 200
-expect page 10
+expect page 11
 shot s6_env.png
 turn ALGO 1
 wait 200
-expect page 11
+expect page 12
 wait 300
 shot s7_comp.png
 turn ALGO 1
 wait 200
-expect page 12
+expect page 13
 shot s8_delay.png
 turn ALGO 1
 wait 200
-expect page 6
+expect page 7
 key w4 down
 wait 60
 key w4 up
@@ -70,4 +70,4 @@ expect sfxrest 1
 wavstop
 tap EDIT
 wait 100
-expect page 13
+expect page 14

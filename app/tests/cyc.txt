@@ -84,7 +84,7 @@ tap EDIT
 wait 100
 tap EDIT
 wait 100
-expect page 3
+expect page 4
 key b1 down
 key b2 down
 wait 60

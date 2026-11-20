@@ -78,6 +78,7 @@ typedef struct {
     /* the sequencer */
     const bass_note_t *line;
     volatile uint8_t nline;
+    volatile int8_t shift;                /* semitones on the line's notes (an octave key: 0 none) */
     int32_t last16;                       /* the 16th last played (-1: none yet) */
     uint32_t off_at, now, last_end;       /* samples: the release of the note playing, the time, its end */
     uint8_t playing;

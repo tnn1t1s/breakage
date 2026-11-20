@@ -10,7 +10,7 @@ tap EDIT
 tap EDIT
 tap EDIT
 wait 200
-expect page 19
+expect page 20
 expect mute 0
 shot m0_mix.png
 tapkey w0
@@ -34,19 +34,19 @@ expect mute 2
 turn K1 -3
 turn ALGO 1
 wait 200
-expect page 20
+expect page 21
 shot m2_delay.png
 turn K4 10
 turn ALGO 1
 wait 200
-expect page 21
+expect page 22
 shot m3_reverb.png
 turn ALGO 1
 wait 200
-expect page 22
+expect page 23
 turn ALGO 1
 wait 200
-expect page 19
+expect page 20
 tap HOME
 wait 300
 expect page 0

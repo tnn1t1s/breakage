@@ -1,0 +1,142 @@
+# The controls (the UX audit, #44-#54): only the buttons that do something glow (bits: FX 1, SEL 2, ENV 4, LFO 8,
+# EDIT 16, GLO 32, HOME 64, SAVE 128, ARP 256, SEQ 512, PLAY 1024, REC 2048, OCT- 4096, OCT+ 8192); PLAY lit
+# (green) while running; OCT- / OCT+ the octave of the part on screen (both: none), lit by its sign; ENV the part's
+# envelope page; GLO the global pages (CLOCK, TEMPO, LOAD; FACTORY, CPU, XRUNS, CONFIRM); HOME held: the controls
+wait 300
+expect leddim 1273
+expect ledlit 0
+shot u0_main.png
+tap PLAY
+wait 200
+expect ledlit 1024
+tap PLAY
+wait 100
+# BASS: OCT moves the bass line's octave
+tap EDIT
+tap EDIT
+wait 100
+expect page 4
+expect ledlit 16
+expect leddim 13551
+tap OCT-
+wait 100
+expect bassoct -1
+expect bassshift -12
+expect pop 1
+expect ledlit 4112
+shot u1_bass_oct.png
+tap OCT-
+wait 100
+expect bassoct -1
+press OCT-
+tap OCT+
+release OCT-
+wait 100
+expect bassoct 0
+expect ledlit 16
+tap OCT+
+wait 100
+expect bassoct 1
+expect ledlit 8208
+# ENV: the bass's filter page (DECAY), again its view
+tap ENV
+wait 100
+expect page 5
+tap ENV
+wait 100
+expect page 4
+# HOME held: the controls of the page it came from, while held
+press HOME
+wait 600
+expect map 1
+expect page 0
+shot u2_map_bass.png
+release HOME
+wait 100
+expect map 0
+# the main page: ENV, OCT do nothing there
+wait 1500
+tap ENV
+tap OCT-
+wait 100
+expect page 0
+expect bassoct 1
+# SFX: OCT moves PITCH by 12; ENV its envelope page
+tap EDIT
+tap EDIT
+tap EDIT
+wait 100
+expect page 7
+tap OCT+
+wait 100
+expect sfxpitch 12
+tap ENV
+wait 100
+expect page 11
+# PADS: the chords' root, -2..+1
+tap EDIT
+wait 100
+expect page 14
+tap OCT-
+tap OCT-
+tap OCT-
+wait 100
+expect padoct -2
+expect padkey 29
+# the break: ENV its page 2
+tap HOME
+tap EDIT
+wait 100
+tap ENV
+wait 100
+expect page 2
+# GLO: the global page; CLOCK SYNC and back; TEMPO
+wait 1500
+tap GLO
+wait 100
+expect page 36
+expect ledlit 32
+shot u3_glo.png
+turn K1 1
+wait 100
+expect clock 0
+expect pop 1
+turn K1 -1
+wait 100
+expect clock 1
+wait 1500
+turn K2 4
+wait 100
+expect bpm 172
+turn K3 1
+wait 100
+shot u4_glo_load.png
+# FACTORY: armed by K1, reset by CONFIRM (K4); leaving the page disarms
+turn ALGO 1
+wait 100
+expect page 37
+turn K1 1
+wait 100
+expect factarm 1
+shot u5_factory_armed.png
+turn ALGO 1
+wait 100
+expect factarm 0
+turn ALGO 1
+turn K4 1
+wait 100
+expect bpm 172
+turn K1 1
+turn K4 1
+wait 100
+expect factarm 0
+expect bpm 168
+expect bassoct 0
+expect padoct 0
+expect sfxpitch 0
+expect pop 1
+shot u6_factory_done.png
+tap GLO
+wait 1500
+expect page 0
+expect leddim 1273

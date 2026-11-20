@@ -13,14 +13,14 @@ wait 30
 expect breakrest 1
 tap EDIT
 wait 100
-expect page 3
+expect page 4
 expect bassrest 0
 tapkey w0
 wait 30
 expect bassrest 1
 tap EDIT
 wait 100
-expect page 6
+expect page 7
 tapkey w2
 wait 3000
 expect sfxrest 0
@@ -31,7 +31,7 @@ expect sfxrest 1
 expect sfxon 0
 tap EDIT
 wait 100
-expect page 13
+expect page 14
 tapkey w0
 wait 3000
 expect padrest 0

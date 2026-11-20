@@ -11,38 +11,38 @@ wait 200
 expect page 2
 tap EDIT
 wait 1500
-expect page 3
+expect page 4
 shot v2_bass.png
 turn ALGO 1
 wait 200
-expect page 4
+expect page 5
 turn ALGO 2
 wait 200
-expect page 3
+expect page 4
 tap EDIT
 wait 200
-expect page 6
+expect page 7
 tap EDIT
 wait 200
-expect page 13
+expect page 14
 tap EDIT
 wait 200
-expect page 19
+expect page 20
 wait 1500
 shot v3_mix.png
 tap FX
 wait 200
-expect page 23
+expect page 24
 turn K1 30
 turn K2 25
 wait 2500
 shot v4_fx.png
 turn ALGO 5
 wait 200
-expect page 28
+expect page 29
 turn ALGO 1
 wait 200
-expect page 23
+expect page 24
 tap FX
 wait 200
 expect page 0

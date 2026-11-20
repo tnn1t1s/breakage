@@ -180,6 +180,26 @@ static volatile int32_t xf_ms = 4, nudge_ms = 0;
 static volatile uint8_t fit_slice, bars_i = 1;    /* bars_i: 0 1/2 bar, 1 one bar, 2 two bars */
 static const uint32_t BARS_T[3] = {48u, 96u, 192u};   /* the loop, in clock ticks */
 static const char *const BARS_S[3] = {"1/2 bar", "1 bar", "2 bars"};
+/* the break's pitch (BREAK's PITCH page): a lane of 2 bars x 16 steps in semitones, and each bar's own; the sampler's
+ * repitch, so up is shorter (a gap after it) and down is cut by the next step. Every other bar line (tk / 96) picks
+ * the bar. All 0: the break plays as without it, sample for sample */
+static volatile int8_t bp_st[2][16], bp_bar[2];
+static volatile uint8_t bp_any;                   /* (any of it not 0: VARI plays by steps) */
+static float BP_R[49];                            /* 2^(st / 12), st -24..+24 (app_init) */
+static float bp_ratio(int32_t bar, uint32_t k)
+{
+    int32_t st = bp_st[bar & 1][k & 15u] + bp_bar[bar & 1];
+    return BP_R[(st < -24 ? -24 : st > 24 ? 24 : st) + 24];
+}
+static uint8_t bp_cur, bp_eb;                     /* the PITCH page's: the step picked, the bar shown (0, 1) */
+static uint16_t bp_held;                          /* (its white keys held: the steps K1 and OCT change together) */
+static void bp_sync(void)
+{
+    int i, a = bp_bar[0] | bp_bar[1];
+    for (i = 0; i < 32; i++)
+        a |= bp_st[i >> 4][i & 15];
+    bp_any = (uint8_t)(a != 0);
+}
 
 /* ---- the bass voice: the line and variant of its part (BAS) */
 static bass_t bass;
@@ -249,6 +269,9 @@ static jfx_sound_t sfx_snd[SFX_N] PLAT_POOL;      /* the sounds, as the SFX page
 static jfx_ev_t sfx_ev[32];                       /* the pattern playing, varied (the render's) */
 static int8_t sfx_for_pat = -1, sfx_for_var = -1;
 static volatile int32_t sfx_pitch;                /* PITCH: semitones on every note */
+static volatile int8_t bass_oct, pad_oct;         /* OCT- / OCT+ on the BASS and PADS pages: octaves on the bass line,
+                                                   * the chords' root (-1..+1, -2..+1); the SFX's: PITCH by 12 */
+static uint8_t slot_qi = 1;                        /* GLO's LOAD: a slot loads at the next 1, 2, 4-bar line */
 static volatile uint8_t sfx_dmix = 70, sfx_vmix = 70;   /* the channel's delay; its send to the reverb (squared, as
                                                           * the parts' sends), 0..127 */
 static jfx_comp_t sfx_comp;
@@ -526,6 +549,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         __asm__ volatile("" ::: "memory");
         stab_pend = 0;
     }
+    if (stab.key != (int8_t)(53 + 12 * pad_oct))  /* (PADS' OCT: here, the second core idle, as the sound above) */
+        stab.key = (int8_t)(53 + 12 * pad_oct);
     if (lfo_q != lfo_q_cached) {
         lfo_q_cached = lfo_q;
         lfo_inv_q = 1.0f / fm_clampf(fx_q_db(lfo_q), 0.5f, 40.0f);
@@ -647,28 +672,40 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                         p -= (float)L;
                     if (i == 0u)
                         shown_phase = tk >= 0 ? p * inv_L : -1.0f;
-                    if (!fit_slice && BRK->var.now == 0) {    /* varispeed: the loop's place, as the break's place */
+                    int32_t bi = (tk < 0 ? 0 : tk / 96) & 1;   /* (the pitch lane's bar) */
+                    if (!fit_slice && BRK->var.now == 0 && !bp_any) {   /* varispeed: the loop's place, as the break's place */
                         float x = p * inv_L * (float)N, g = 1.0f;
                         if (x > (float)N - xf && xf > 0.0f)
                             g = ((float)N - x) * inv_xf;
                         if (x < fin)
                             g *= x * inv_fin;
                         s = sample_at(buf[play_b], N, x) * g;
-                    } else if (!fit_slice) {          /* varispeed, a variation: each 16th from its slice */
-                        float len = (float)N * (1.0f / 16.0f), x = p * inv_L * (float)N, g = 1.0f, t;
+                    } else if (!fit_slice) {          /* varispeed, a variation (or pitch): each 16th from its slice */
+                        float len = (float)N * (1.0f / 16.0f), x = p * inv_L * (float)N, g = 1.0f, t, r = 1.0f, tt, e;
                         uint32_t kk = (uint32_t)(x * (16.0f / (float)N));
+                        int jn, jp;
                         if (kk > 15u)
                             kk = 15u;
                         t = x - (float)kk * len;
-                        if (t > len - xf && xf > 0.0f && !kjoins_next(kk))
-                            g = (len - t) * inv_xf;
-                        if (t < fin && !kjoins_prev(kk))
-                            g *= t * inv_fin;
-                        s = sample_at(buf[play_b], N, (float)kslice(kk) * len + t) * g;
+                        jn = kjoins_next(kk), jp = kjoins_prev(kk);
+                        if (bp_any) {                 /* (pitched: its own read; a join only between two unpitched) */
+                            r = bp_ratio(bi, kk);
+                            jn = jn && r == 1.0f && bp_ratio(kk == 15u ? bi ^ 1 : bi, kk + 1u) == 1.0f;
+                            jp = jp && r == 1.0f && bp_ratio(kk == 0u ? bi ^ 1 : bi, kk - 1u) == 1.0f;
+                        }
+                        tt = t * r;                   /* (up: the slice ends before the step does) */
+                        e = tt > t ? tt : t;
+                        if (tt < len) {
+                            if (e > len - xf && xf > 0.0f && !(jn && e == t))
+                                g = (len - e) * inv_xf;
+                            if (t < fin && !jp)
+                                g *= t * inv_fin;
+                            s = sample_at(buf[play_b], N, (float)kslice(kk) * len + tt) * g;
+                        }
                     } else {                          /* slice: each 16th from its slice, at the break's own pitch */
                         float per = (float)L * (1.0f / 16.0f), qq = p * (16.0f * inv_L);
                         uint32_t kk = (uint32_t)qq;
-                        float t = (qq - (float)kk) * per * slice_scale;
+                        float t = (qq - (float)kk) * per * slice_scale * (bp_any ? bp_ratio(bi, kk) : 1.0f);
                         float len = (float)N * (1.0f / 16.0f), g = 1.0f;
                         if (t < len) {
                             if (t > len - xf && xf > 0.0f)
@@ -968,6 +1005,9 @@ void app_init(void)
     jfx_init(&sfx);
     sfx.p = sfx_snd[0];
     lfo_start();
+    BP_R[24] = 1.0f;
+    for (i = 1; i <= 24u; i++)
+        BP_R[24 + i] = BP_R[23 + i] * 1.05946309f, BP_R[24 - i] = BP_R[25 - i] * 0.94387431f;
     choose(0);
 #if FM1B_CPU2
     plat_cpu2_set(1);
@@ -1006,8 +1046,9 @@ static float fclamp(float v, float lo, float hi);
 #define PRE_MAX PLAT_STORE_MAX
 enum { PB_GLOBAL, PB_PART, PB_FX, PB_MASTER, PB_BASS, PB_LFO, PB_PAD, PB_SFX };
 enum { PG_BPM, PG_XF, PG_NUDGE, PG_FIT, PG_BARS, PG_SFXPITCH, PG_SFXDLY, PG_SFXVERB, PG_CTHR, PG_CRATIO, PG_CATT, PG_CREL,
-       PG_DLYW, PG_LFOPRE, PG_LFOTO, PG_LFOOCT, PG_LFOBASE, PG_LFOQ, PG_PADPRE };   /* (PB_GLOBAL's fields) */
-enum { PP_PSET, PP_VSET, PP_PNOW, PP_VNOW, PP_DB, PP_SEND, PP_MUTE };              /* (PB_PART's) */
+       PG_DLYW, PG_LFOPRE, PG_LFOTO, PG_LFOOCT, PG_LFOBASE, PG_LFOQ, PG_PADPRE,
+       PG_BASSOCT, PG_PADOCT, PG_SLOTQ };   /* (PB_GLOBAL's fields) */
+enum { PP_PSET, PP_VSET, PP_PNOW, PP_VNOW, PP_DB, PP_SEND, PP_MUTE, PP_PITCH };              /* (PB_PART's) */
 typedef struct { uint16_t off; uint8_t n; } fld_t;
 #define FD(T, f) {(uint16_t)offsetof(T, f), (uint8_t)sizeof(((T *)0)->f)}
 static const fld_t F_BASS[] = {FD(bass_sound_t, osc), FD(bass_sound_t, count), FD(bass_sound_t, spread), FD(bass_sound_t, harm),
@@ -1069,6 +1110,7 @@ static uint32_t pre_take(uint8_t *b)              /* the unit's settings now -> 
     RGF(PG_CTHR, sfx_comp.thr), RGF(PG_CRATIO, sfx_comp.ratio), RGF(PG_CATT, sfx_comp.att), RGF(PG_CREL, sfx_comp.rel);
     RG8(PG_DLYW, dly_width), RG8(PG_LFOPRE, lfo_pre), RG8(PG_LFOTO, lfo_to);
     RGF(PG_LFOOCT, lfo_oct), RGF(PG_LFOBASE, lfo_base), RGF(PG_LFOQ, lfo_q), RG8(PG_PADPRE, stab_pre);
+    RG8(PG_BASSOCT, bass_oct), RG8(PG_PADOCT, pad_oct), RG8(PG_SLOTQ, slot_qi);
     for (k = 0; k < NPART; k++) {
         uint16_t ps = part[k].pat.set, vs = part[k].var.set;
         uint8_t sd[NFX];
@@ -1079,6 +1121,11 @@ static uint32_t pre_take(uint8_t *b)              /* the unit's settings now -> 
         c8 = (int8_t)part[k].db, rec(b, PB_PART, k, PP_DB, &c8, 1);
         rec(b, PB_PART, k, PP_SEND, sd, NFX);
         c8 = (int8_t)part[k].mute, rec(b, PB_PART, k, PP_MUTE, &c8, 1);
+    }
+    if (bp_any) {                                 /* the break's pitch lane (only when not all 0): 32 steps, 2 bars */
+        int8_t ln[34];
+        memcpy(ln, (const void *)bp_st, 32), ln[32] = bp_bar[0], ln[33] = bp_bar[1];
+        rec(b, PB_PART, P_BREAK, PP_PITCH, ln, 34);
     }
     for (k = 0; k < NFXS; k++)
         rec(b, PB_FX, k, 0, &fx_pick[k], 1), rec(b, PB_FX, k, 1, fx_kn[k], 4);
@@ -1109,8 +1156,10 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
     int k, bnow = -1;
     if (max < 12u || rd32(b) != PRE_MAGIC || n < 12u || n > max || rd32(b + 8) != pre_sum(b, n))
         return 0;
-    if (mode != PUT_KEYS)
+    if (mode != PUT_KEYS) {
         stab_pend = 0;
+        memset((void *)bp_st, 0, sizeof bp_st), bp_bar[0] = bp_bar[1] = 0;   /* (no lane kept: none) */
+    }
     for (k = 0; k < (int)BASS_SOUNDS && mode != PUT_KEYS; k++)   /* (the sounds from their factory ones: then what
                                                                   *  was changed) */
         snd[k] = BASS_SOUND[k];
@@ -1142,6 +1191,9 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
             else if (f == PG_LFOPRE) lfo_pre = (int8_t)clamp(c, -1, 9);
             else if (f == PG_LFOTO) lfo_to = (uint8_t)(c == LTO_BREAK ? LTO_BREAK : LTO_BASS);
             else if (f == PG_PADPRE) stab_pre = (int8_t)clamp(c, -1, STAB_SOUNDS - 1);
+            else if (f == PG_BASSOCT) bass_oct = (int8_t)clamp(c, -1, 1);
+            else if (f == PG_PADOCT) pad_oct = (int8_t)clamp(c, -2, 1);
+            else if (f == PG_SLOTQ) slot_qi = (uint8_t)clamp(c, 0, 2);
         } else if (blk == PB_GLOBAL && ln == 2u && f == PG_BPM) {
             int16_t t;
             memcpy(&t, v, 2);
@@ -1164,6 +1216,11 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
             else if (f == PP_DB && ln == 1u) pt->db = clamp(c, -31, 6);
             else if (f == PP_SEND && ln == NFX) for (k = 0; k < NFX; k++) pt->send[k] = v[k] & 0x7Fu;
             else if (f == PP_MUTE && ln == 1u) pt->mute = (uint8_t)(c != 0);
+            else if (f == PP_PITCH && ln == 34u && in == P_BREAK)
+                for (k = 0; k < 34; k++) {
+                    int8_t sv = (int8_t)clamp((int8_t)v[k], -12, 12);
+                    if (k < 32) bp_st[k >> 4][k & 15] = sv; else bp_bar[k - 32] = sv;
+                }
         } else if (blk == PB_FX && in < NFXS) {
             if (f == 0 && ln == 1u && (v[0] < NFXPICK || in == FX_SDLY)) fx_pick[in] = v[0];
             else if (f == 1 && ln == 4u) memcpy(fx_kn[in], v, 4);
@@ -1181,6 +1238,7 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
             }
         }
     }
+    bp_sync();
     if (mode == PUT_KEYS)                         /* (the bar line: which plays, and resting) */
         return 1;
     for (k = 0; k < NPART; k++)                   /* (no key set: resting) */
@@ -1243,28 +1301,65 @@ static void pre_keep(void)                        /* the main loop: kept in the 
         pre_saved++;
     }
 }
+/* a message in the large font, the screen its own for a moment (an octave, the clock, the factory settings) */
+static char pop_t[2][24];
+static uint32_t pop_until;
+static void pop(const char *a, const char *b, uint32_t ms)
+{
+    pop_t[0][0] = pop_t[1][0] = 0;
+    cat(pop_t[0], a), cat(pop_t[1], b);
+    pop_until = plat_ms() + ms;
+}
+/* the factory settings: taken at power-on before the kept ones are put in (GLO's FACTORY, then CONFIRM) */
+static uint8_t fact[PRE_MAX] PLAT_POOL;
+static uint32_t fact_n;
+static uint8_t fact_arm;
+static int slot_now = -1;                         /* (the preset slot loaded last: the scene playing) */
+static void factory(void)
+{
+    if (mc_running() && mc_is_internal())
+        mc_int_run(0);
+    if (fact_n)
+        pre_put(fact, fact_n, PUT_ALL);
+    fact_arm = 0, slot_now = -1;
+    pop("FACTORY", "SETTINGS", 2000u);
+}
 static void pre_boot(void)                        /* power-on: the settings kept (HOME held: the factory's) */
 {
     int n;
-    if (plat_buttons() & (1u << B_HOME))
+    fact_n = pre_take(fact);
+    if (plat_buttons() & (1u << B_HOME)) {
+        pop("FACTORY", "SETTINGS", 2500u);
         return;
+    }
     n = plat_store_load(OBJ_STATE, pre_io, PRE_MAX);
     if (n > 0 && pre_put(pre_io, (uint32_t)n, PUT_ALL))
         memcpy(pre_kept, pre_io, (uint32_t)n), pre_kept_n = (uint32_t)n;
 }
-/* ---- the PRESET slots: 8 whole settings in the flash (OBJ_SLOT0..), as the kept one. PRESET turned picks a slot (the
- * screen all its own, large, for a few seconds); SAVE then loads it: stopped at once, playing at the next two-bar
- * line (the bass's, the pads' and the SFX's lines are two bars), its keys a beat before so that bar line takes them
- * and the next break is decoded in time. SAVE held a second stores the settings now in the slot: playing, they are
- * taken then and written when the transport stops (a flash write stops the sound for a moment). SAVE with the slots
- * not on the screen only shows them */
+/* ---- the PRESET slots: 8 whole settings in the flash (OBJ_SLOT0..), as the kept one; the scenes. SAVE opens their page
+ * (SAVE again, HOME or another section's button: back). There the white keys 1..8 are the slots: a key loads its slot,
+ * stopped at once, playing at the next bar line of GLO's LOAD (1, 2 or 4 bars; the bass's, the pads' and the SFX's
+ * lines are two bars), its keys a beat before so that bar line takes them and the next break is decoded in time.
+ * SAVE held with a white key 1..8 stores the settings now in that slot; SAVE held alone a second, in the slot picked
+ * (the one loaded last, or PRESET's). Playing, they are taken then and written when the transport stops (a flash
+ * write stops the sound for a moment). PRESET turned picks a slot (and shows the page); it never loads. A tap of
+ * SAVE never loads */
 #define NSLOT 8
 static uint8_t slot_io[PRE_MAX] PLAT_POOL;        /* (the one loading) */
 static uint8_t slot_st[PRE_MAX] PLAT_POOL;        /* (the one waiting to be written) */
-static int slot_cur, slot_load = -1, slot_store = -1, slot_keys;   /* shown; loading; waiting; its keys in */
-static uint32_t slot_n, slot_stn, slot_until, slot_full;   /* lengths; the slots shown until; bit k: slot k holds one */
+static int slot_cur, slot_load = -1, slot_store = -1, slot_keys;   /* picked; loading; waiting; its keys in */
+static uint32_t slot_n, slot_stn, slot_full;      /* lengths; bit k: slot k holds one */
 static int32_t slot_bar;                          /* (the bar line it loads at) */
-static const char *slot_said = "";                /* (what happened last, under the number) */
+static char slot_said[24];                        /* (what happened last, under the number) */
+static uint8_t slot_back;                         /* (the page SAVE came from) */
+static const uint8_t SLOT_Q[3] = {1, 2, 4};
+static void slot_say(const char *a, int k)        /* "STORED 3" */
+{
+    char u[4];
+    slot_said[0] = 0;
+    cat(slot_said, a);
+    if (k >= 0) { u_text((uint32_t)k + 1u, u); cat(slot_said, " "); cat(slot_said, u); }
+}
 static void slot_scan(void)                       /* power-on: which hold settings */
 {
     int k;
@@ -1273,41 +1368,41 @@ static void slot_scan(void)                       /* power-on: which hold settin
         if (plat_store_head(OBJ_SLOT0 + (uint32_t)k, h, 12) == 12 && rd32(h) == PRE_MAGIC)
             slot_full |= 1u << k;
 }
-static void slot_show(void) { slot_until = plat_ms() + 6000u; }
-static int slot_up(void) { return (int32_t)(slot_until - plat_ms()) > 0; }
 static void slot_write(void)                      /* the one waiting, into the flash */
 {
     if (!plat_store_save(OBJ_SLOT0 + (uint32_t)slot_store, slot_st, slot_stn))
-        slot_full |= 1u << slot_store, slot_said = "STORED";
+        slot_full |= 1u << slot_store, slot_say("STORED", slot_store);
     else
-        slot_said = "NOT STORED";
+        slot_say("NOT STORED", -1);
     slot_store = -1;
-    slot_show();
 }
-static void slot_save(void)                       /* SAVE held: the settings now into the slot shown */
+static void slot_save(int k)                      /* the settings now into slot k */
 {
     slot_stn = pre_take(slot_st);
+    slot_cur = k;
     if (!slot_stn) {
-        slot_said = "TOO MANY CHANGES";
+        slot_say("TOO MANY CHANGES", -1);
         return;
     }
-    slot_store = slot_cur;
+    slot_store = k, slot_now = k;
     if (mc_running())
-        slot_said = "STORES AT STOP";
+        slot_say("STORES AT STOP", -1);
     else
         slot_write();
 }
-static void slot_go(void)                         /* SAVE: the slot shown loads */
+static void slot_go(int k)                        /* a white key on the slots' page: slot k loads */
 {
-    int n = plat_store_load(OBJ_SLOT0 + (uint32_t)slot_cur, slot_io, PRE_MAX);
+    int n = plat_store_load(OBJ_SLOT0 + (uint32_t)k, slot_io, PRE_MAX);
+    int32_t q = SLOT_Q[slot_qi];
+    slot_cur = k;
     if (n < 12 || rd32(slot_io) != PRE_MAGIC || rd32(slot_io + 4) > (uint32_t)n
         || rd32(slot_io + 8) != pre_sum(slot_io, rd32(slot_io + 4))) {
-        slot_said = "EMPTY";
+        slot_say("EMPTY", k);
         return;
     }
-    slot_n = (uint32_t)n, slot_load = slot_cur, slot_keys = 0;
-    slot_bar = shown_tick < 0 ? 0 : (shown_tick / 96 / 2 + 1) * 2;
-    slot_said = "LOADS AT BAR";
+    slot_n = (uint32_t)n, slot_load = k, slot_keys = 0;
+    slot_bar = shown_tick < 0 ? 0 : (shown_tick / 96 / q + 1) * q;
+    slot_say("LOADS", k);
 }
 static void slot_poll(void)                       /* the main loop: a load at its bar line; a store at the stop */
 {
@@ -1315,44 +1410,18 @@ static void slot_poll(void)                       /* the main loop: a load at it
     if (slot_load >= 0) {
         if (!mc_running()) {
             pre_put(slot_io, slot_n, PUT_ALL);
-            slot_load = -1, slot_said = "LOADED";
+            slot_now = slot_load, slot_say("LOADED", slot_load), slot_load = -1;
         } else if (tk >= 0) {
             if (!slot_keys && tk >= slot_bar * 96 - 24)
                 pre_put(slot_io, slot_n, PUT_KEYS), slot_keys = 1;
             if (tk >= slot_bar * 96) {
                 pre_put(slot_io, slot_n, slot_keys ? PUT_LIVE : PUT_ALL);
-                slot_load = -1, slot_said = "LOADED";
+                slot_now = slot_load, slot_say("LOADED", slot_load), slot_load = -1;
             }
         }
     }
     if (slot_store >= 0 && !mc_running())
         slot_write();
-}
-static void slot_input(uint32_t down, uint32_t bt, int32_t turn)   /* PRESET turned; SAVE */
-{
-    static uint32_t t0;
-    static int armed, held;
-    if (turn) {
-        slot_cur = (slot_cur + (turn > 0 ? 1 : NSLOT - 1)) % NSLOT;
-        slot_said = "";
-        slot_show();
-    }
-    if (down & (1u << B_SAVE)) {                  /* (only with the slots on the screen: else it shows them) */
-        armed = slot_up(), held = 0, t0 = plat_ms();
-        if (!armed)
-            slot_said = "";
-        slot_show();
-    }
-    if (armed && (bt & (1u << B_SAVE)) && !held && plat_ms() - t0 >= 1000u) {
-        held = 1;
-        slot_save();
-        slot_show();
-    }
-    if (armed && !(bt & (1u << B_SAVE))) {        /* let go: a tap loads */
-        if (!held)
-            slot_go(), slot_show();
-        armed = 0;
-    }
 }
 static void pre_piece(const uint8_t *p, uint32_t n)   /* 0x5B: offset (2 x 7 bits), then nibbles */
 {
@@ -1397,24 +1466,26 @@ int app_sysex(const uint8_t *p, uint32_t n)
 /* ---- the panel: the main page, EDIT's (BREAK, BASS 1 / 2, MIX 1 / 2) and FX's (MASTER, TONE, DELAY, REVERB, MOD) */
 /* each section opens on its view (the break's waveform, the bass line's steps, the mix's meters, the effects at work:
  * the knobs then work its first page, shown in the bottom bar); ALGO steps through its pages and back to the view */
-enum { PG_MAIN, PG_BREAKV, PG_BREAK, PG_BASSV, PG_BASS1, PG_BASS2, PG_SFXV, PG_SFX1, PG_SFX2, PG_SFX3, PG_SFX4, PG_SFX5, PG_SFX6, PG_PADSV, PG_PAD1, PG_PAD2, PG_PAD3, PG_PAD4, PG_PAD5, PG_MIXV, PG_MIX1, PG_MIX2, PG_MIX3,
-       PG_FXV, PG_MASTER, PG_TONE, PG_DELAY, PG_REVERB, PG_MOD, PG_LFOV, PG_LFO, PG_ST1, PG_ST2, PG_ST3, NPG };
+enum { PG_MAIN, PG_BREAKV, PG_BREAK, PG_BRKP, PG_BASSV, PG_BASS1, PG_BASS2, PG_SFXV, PG_SFX1, PG_SFX2, PG_SFX3, PG_SFX4, PG_SFX5, PG_SFX6, PG_PADSV, PG_PAD1, PG_PAD2, PG_PAD3, PG_PAD4, PG_PAD5, PG_MIXV, PG_MIX1, PG_MIX2, PG_MIX3,
+       PG_FXV, PG_MASTER, PG_TONE, PG_DELAY, PG_REVERB, PG_MOD, PG_LFOV, PG_LFO, PG_ST1, PG_ST2, PG_ST3, PG_SLOTS, PG_GLO1, PG_GLO2, NPG };
 /* the sections: their pages (the first the view), the button that opens them (EDIT's go round: next), the bottom bar's
  * hint and what goes back; and each page's title and section */
-enum { SC_MAIN, SC_BREAK, SC_BASS, SC_HITS, SC_PADS, SC_MIX, SC_FX, SC_LFO, NSEC };
+enum { SC_MAIN, SC_BREAK, SC_BASS, SC_HITS, SC_PADS, SC_MIX, SC_FX, SC_LFO, SC_SLOTS, SC_GLO, NSEC };
 typedef struct { uint8_t first, n, button, next; const char *hint, *back; } sec_t;
 static const sec_t SEC[NSEC] = {
     [SC_MAIN] = {PG_MAIN, 1, NB, SC_MAIN, "", ""},
-    [SC_BREAK] = {PG_BREAKV, 2, B_EDIT, SC_BASS, "ALGO view  EDIT bass", "HOME"},
+    [SC_BREAK] = {PG_BREAKV, 3, B_EDIT, SC_BASS, "ALGO page  EDIT bass", "HOME"},
     [SC_BASS] = {PG_BASSV, 3, B_EDIT, SC_HITS, "ALGO page  EDIT sfx", "HOME"},
     [SC_HITS] = {PG_SFXV, 7, B_EDIT, SC_PADS, "ALGO page  EDIT pads", "HOME"},
-    [SC_PADS] = {PG_PADSV, 6, B_EDIT, SC_MIX, "ALGO page  SEL sound", "HOME"},
+    [SC_PADS] = {PG_PADSV, 6, B_EDIT, SC_MIX, "ALGO page  EDIT mix", "SELECT sound"},
     [SC_MIX] = {PG_MIXV, 4, B_EDIT, SC_BREAK, "ALGO page  EDIT break", "HOME"},
     [SC_FX] = {PG_FXV, 6, B_FX, SC_MAIN, "ALGO page", "FX"},
-    [SC_LFO] = {PG_LFOV, 5, B_LFO, SC_MAIN, "SEL preset  ALGO page", "LFO"},
+    [SC_LFO] = {PG_LFOV, 5, B_LFO, SC_MAIN, "SELECT preset  ALGO", "LFO"},
+    [SC_SLOTS] = {PG_SLOTS, 1, NB, SC_MAIN, "", ""},  /* (SAVE opens it: slot_input) */
+    [SC_GLO] = {PG_GLO1, 2, B_GLO, SC_MAIN, "ALGO page", "GLO"},
 };
 static const struct { const char *title; uint8_t sec; } PAGE[NPG] = {
-    [PG_MAIN] = {"", SC_MAIN}, [PG_BREAKV] = {"BREAK", SC_BREAK}, [PG_BREAK] = {"BREAK", SC_BREAK},
+    [PG_MAIN] = {"", SC_MAIN}, [PG_BREAKV] = {"BREAK", SC_BREAK}, [PG_BREAK] = {"BREAK", SC_BREAK}, [PG_BRKP] = {"PITCH", SC_BREAK},
     [PG_BASSV] = {"BASS LINE", SC_BASS}, [PG_BASS1] = {"BASS FILTER", SC_BASS}, [PG_BASS2] = {"BASS MOTION", SC_BASS},
     [PG_SFXV] = {"SFX", SC_HITS}, [PG_SFX1] = {"SFX OSC", SC_HITS}, [PG_SFX2] = {"SFX MOTION", SC_HITS},
     [PG_SFX3] = {"SFX TONE", SC_HITS}, [PG_SFX4] = {"SFX ENV", SC_HITS}, [PG_SFX5] = {"SFX COMP", SC_HITS},
@@ -1427,10 +1498,12 @@ static const struct { const char *title; uint8_t sec; } PAGE[NPG] = {
     [PG_REVERB] = {"REVERB", SC_FX}, [PG_MOD] = {"MOD", SC_FX},
     [PG_LFOV] = {"LFO", SC_LFO}, [PG_LFO] = {"LFO OUT", SC_LFO}, [PG_ST1] = {"STAGE 1", SC_LFO},
     [PG_ST2] = {"STAGE 2", SC_LFO}, [PG_ST3] = {"STAGE 3", SC_LFO},
+    [PG_SLOTS] = {"PRESET", SC_SLOTS}, [PG_GLO1] = {"GLOBAL", SC_GLO}, [PG_GLO2] = {"SYSTEM", SC_GLO},
 };
 static uint8_t page;
 static int sec_of(int p) { return PAGE[p].sec; }
-static int is_view(int p) { return p != PG_MAIN && p == SEC[PAGE[p].sec].first; }
+static int is_view(int p) { return p != PG_MAIN && p < PG_SLOTS && p == SEC[PAGE[p].sec].first; }   /* (the slots' and
+                                                   * GLO's pages: no view) */
 static int ctl(int p);                            /* the page the knobs work on (after KN) */
 static const uint8_t MOD_PICK[3] = {FXT_CHORUS, FXT_PHASER, FXT_LOFI};
 static const char *const LFO_S[12] = {"OFF", "2 BAR", "1 BAR", "1/2", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32",
@@ -1446,8 +1519,8 @@ enum { KN_NONE, KN_I32, KN_U8, KN_F, KN_SNDF, KN_SNDU8, KN_MST, KN_FX, KN_CUSTOM
 enum { KS_ADD, KS_EXP, KS_DIR, KS_TOGGLE };       /* a click adds step; multiplies by 2^(1 / step); +-1; flips */
 enum { F_MS, F_SMS, F_LIST, F_HZ, F_HZS, F_F1, F_MSR, F_X100, F_DB, F_PCT, F_PUMP, F_PUMPMS, F_LVL, F_EQ, F_DLYT,
        F_DLYTONE, F_TAPE, F_OCT, F_16, F_ST, F_SYNC, F_CT, F_NOTCH, F_SHAPE, F_ST1, F_TILT, F_DBF, F_RATIO, F_MS1,
-       F_SDLYT };
-enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME };
+       F_SDLYT, F_BPM, F_N, F_PCTN };
+enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME, KC_CLOCK, KC_FACTORY, KC_CONFIRM, KC_CPU, KC_XRUNS, KC_BPSTEP, KC_BPBAR };
 enum { KA_NONE, KA_BASS, KA_DLYW, KA_LFOHAND, KA_PAD };   /* after a turn: the bass sound live, the delay's width, a preset left */
 typedef struct {
     const char *name;                             /* (0: the effect's own, fx_knob_name) */
@@ -1462,6 +1535,8 @@ typedef struct {
     const char *const *list;
 } knob_t;
 static const char *const FIT_S[2] = {"VARI", "SLICE"}, *const ROUTE_S[2] = {"BASS", "BREAK"};
+static const char *const CLOCK_S[2] = {"INT", "SYNC"}, *const FACT_S[2] = {"NO", "ARMED"}, *const CONF_S[2] = {"-", "TURN"};
+static const char *const SLOTQ_S[3] = {"1 BAR", "2 BARS", "4 BARS"}, *const DASH_S[1] = {"-"};
 static const char *const SHAPE_S[5] = {"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN"}, *const SPAN_S[2] = {"AS SET", "2 BARS"};
 #define SNDOFF(f) ((uint16_t)offsetof(bass_sound_t, f))
 #define VP(x) ((void *)(x))
@@ -1493,6 +1568,9 @@ static const knob_t KN[NPG][4] = {
                    .list = BARS_S},
                   {.name = "NUDGE", .kind = KN_I32, .fmt = F_SMS, .p = VP(&nudge_ms), .lo = -20, .hi = 20, .step = 1, .nscale = 1,
                    .nlo = -20, .nhi = 20}},
+    [PG_BRKP] = {{.name = "STEP", .kind = KN_CUSTOM, .arg = KC_BPSTEP, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
+                 {.name = "BAR", .kind = KN_CUSTOM, .arg = KC_BPBAR, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
+                 {.name = "-", .fmt = F_LIST, .list = DASH_S}, {.name = "-", .fmt = F_LIST, .list = DASH_S}},
     [PG_BASS1] = {{.name = "CUT", .kind = KN_SNDF, .step_kind = KS_EXP, .fmt = F_HZ, .after = KA_BASS, .arg = SNDOFF(cut),
                    .lo = 40, .hi = 9000, .step = 12, .nscale = 100, .nhi = 781},     /* a semitone a click */
                   {.name = "REZ", .kind = KN_SNDF, .fmt = F_F1, .after = KA_BASS, .arg = SNDOFF(q), .lo = 0.5f, .hi = 12,
@@ -1638,6 +1716,15 @@ static const knob_t KN[NPG][4] = {
     [PG_ST1] = {K_STAGE(0)},
     [PG_ST2] = {K_STAGE(1)},
     [PG_ST3] = {K_STAGE(2)},
+    [PG_GLO1] = {{.name = "CLOCK", .kind = KN_CUSTOM, .arg = KC_CLOCK, .fmt = F_LIST, .list = CLOCK_S, .nscale = 1, .nhi = 1},
+                 {.name = "TEMPO", .kind = KN_CUSTOM, .arg = KC_TEMPO, .fmt = F_BPM, .nscale = 1, .nlo = 40, .nhi = 250},
+                 {.name = "LOAD", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&slot_qi), .hi = 2, .nscale = 1,
+                  .nhi = 2, .list = SLOTQ_S},    /* (LOAD: the bar line a preset slot loads at) */
+                 {.name = "-", .fmt = F_LIST, .list = DASH_S}},
+    [PG_GLO2] = {{.name = "FACTORY", .kind = KN_CUSTOM, .arg = KC_FACTORY, .fmt = F_LIST, .list = FACT_S, .nscale = 1, .nhi = 1},
+                 {.name = "CPU", .kind = KN_CUSTOM, .arg = KC_CPU, .fmt = F_PCTN, .nscale = 1, .nhi = 100},
+                 {.name = "XRUNS", .kind = KN_CUSTOM, .arg = KC_XRUNS, .fmt = F_N, .nscale = 1, .nhi = 100},
+                 {.name = "CONFIRM", .kind = KN_CUSTOM, .arg = KC_CONFIRM, .fmt = F_LIST, .list = CONF_S, .nscale = 1, .nhi = 1}},
 };
 static int ctl(int p)                             /* a view works its first page's knobs, unless it has its own */
 {
@@ -1668,14 +1755,42 @@ static float kn_get(const knob_t *k)
         if (k->arg == KC_DLYTIME) return (float)fx_delay_div(fx_kn[FX_DLY][0]);
         if (k->arg == KC_SDLYTIME) return (float)fx_delay_div(fx_kn[FX_SDLY][0]);
         if (k->arg == KC_TAPE) return master_get(MST, MS_CTYPE) == MC_TAPE ? (float)master_get(MST, MS_CAMT) : 0.0f;
+        if (k->arg == KC_TEMPO) return mc_is_internal() ? (float)int_bpm : mc_bpm();
+        if (k->arg == KC_CLOCK) return mc_is_internal() ? 0.0f : 1.0f;
+        if (k->arg == KC_FACTORY || k->arg == KC_CONFIRM) return (float)fact_arm;
+        if (k->arg == KC_CPU) return (float)plat_cpu_pct();
+        if (k->arg == KC_XRUNS) return (float)plat_xruns();
+        if (k->arg == KC_BPSTEP) return (float)bp_st[bp_eb][bp_cur];
+        if (k->arg == KC_BPBAR) return (float)bp_bar[bp_eb];
         return 0.0f;
     default: return 0.0f;
     }
 }
+static uint8_t sel_fine;                          /* SEL held: the knobs in fine steps */
 static void kn_custom_turn(int c, int32_t d)
 {
     if (c == KC_TEMPO) {
         if (mc_is_internal()) tempo_set(int_bpm + d);
+        else pop("SYNC", "TEMPO FROM DAW", 1300u);
+    } else if (c == KC_CLOCK) {                   /* GLO's CLOCK: the internal clock or SYNC (a DAW's) */
+        if ((d > 0) == mc_is_internal()) {
+            mc_internal(d < 0, (float)int_bpm);
+            pop(d < 0 ? "INTERNAL" : "SYNC", d < 0 ? "CLOCK" : "TO DAW", 1300u);
+        }
+    } else if (c == KC_FACTORY) {                 /* GLO's FACTORY: right arms, then CONFIRM turned resets */
+        fact_arm = (uint8_t)(d > 0);
+    } else if (c == KC_CONFIRM) {
+        if (fact_arm)
+            factory();
+    } else if (c == KC_BPSTEP || c == KC_BPBAR) { /* the break's pitch: the steps held (or the one picked), the bar's */
+        uint32_t k, m = bp_held ? bp_held : 1u << bp_cur;
+        if (c == KC_BPBAR)
+            bp_bar[bp_eb] = (int8_t)clamp(bp_bar[bp_eb] + d, -12, 12);
+        else
+            for (k = 0; k < 16u; k++)
+                if (m >> k & 1u)
+                    bp_st[bp_eb][k] = (int8_t)clamp(bp_st[bp_eb][k] + d, -12, 12);
+        bp_sync();
     } else if (c == KC_DLYTIME || c == KC_SDLYTIME) {   /* a delay's time: a division a click */
         int sl = c == KC_DLYTIME ? FX_DLY : FX_SDLY;
         int32_t dv = clamp(fx_delay_div(fx_kn[sl][0]) + (d > 0 ? 1 : -1), 0, FX_DL_N - 1);
@@ -1697,12 +1812,13 @@ static void kn_turn(const knob_t *k, int32_t d)
         kn_custom_turn(k->arg, d);
         return;
     }
-    if (k->kind == KN_F || k->kind == KN_SNDF) {
+    if (k->kind == KN_F || k->kind == KN_SNDF) {  /* (SEL held: fine, a tenth of a step; a quarter of a ratio's) */
         float *f = k->kind == KN_F ? (float *)k->p : (float *)((uint8_t *)edited() + k->arg);
-        *f = fclamp(k->step_kind == KS_EXP ? *f * fm_exp2f((float)d / k->step) : *f + k->step * (float)d, k->lo, k->hi);
+        *f = fclamp(k->step_kind == KS_EXP ? *f * fm_exp2f((float)d / (k->step * (sel_fine ? 4.0f : 1.0f)))
+                                           : *f + k->step * (sel_fine ? 0.1f : 1.0f) * (float)d, k->lo, k->hi);
     } else {
-        int32_t v = (int32_t)kn_get(k);
-        v = k->step_kind == KS_TOGGLE ? v ^ 1 : clamp(v + (k->step_kind == KS_DIR ? (d > 0 ? 1 : -1) : (int32_t)k->step * d),
+        int32_t v = (int32_t)kn_get(k), st = sel_fine ? 1 : (int32_t)k->step;
+        v = k->step_kind == KS_TOGGLE ? v ^ 1 : clamp(v + (k->step_kind == KS_DIR ? (d > 0 ? 1 : -1) : st * d),
                                                       (int32_t)k->lo, (int32_t)k->hi);
         switch (k->kind) {
         case KN_I32: *(int32_t *)k->p = v; break;
@@ -1735,6 +1851,10 @@ static void turn(int i, int32_t d)                /* knob K(i + 1), d clicks, on
 }
 static void select_turn(int32_t d)                /* SEL / PRESET: the reverb's mode, the mod's effect */
 {
+    if (page == PG_BRKP) {                        /* the break's PITCH: bar 1 / bar 2 */
+        bp_eb ^= 1u;
+        return;
+    }
     if (sec_of(page) == SC_PADS) {                /* the pads: their sounds */
         stab_sound((stab_pre < 0 ? 0 : stab_pre + (d > 0 ? 1 : STAB_SOUNDS - 1)) % STAB_SOUNDS);
         act_k = 4; act_until = plat_ms() + 1200u; ui_dirty = 1;
@@ -1777,6 +1897,98 @@ static int key_part(void)                         /* whose the keys are on this 
     int s = sec_of(page);
     return s == SC_BASS ? P_BASS : s == SC_HITS ? P_HITS : s == SC_PADS ? P_PADS : P_BREAK;
 }
+static int oct_part(void)                         /* whose octave OCT- / OCT+ move on this page (-1: none) */
+{
+    int s = sec_of(page);
+    return s == SC_BASS ? P_BASS : s == SC_PADS ? P_PADS : s == SC_HITS ? P_HITS : -1;
+}
+static int oct_sign(int p) { int v = p == P_BASS ? bass_oct : p == P_PADS ? pad_oct : p == P_HITS ? sfx_pitch : 0; return (v > 0) - (v < 0); }
+static void oct_move(int p, int d)                /* d -1, +1; 0 back to none (both pressed) */
+{
+    char u[8], t[16];
+    int32_t v;
+    t[0] = 0;
+    if (p == P_HITS) {                            /* (the SFX: PITCH by 12) */
+        v = sfx_pitch = clamp(d ? sfx_pitch + 12 * d : 0, -24, 24);
+        s_text(v, u), cat(t, u), cat(t, " ST");
+        pop("SFX PITCH", t, 1200u);
+        return;
+    }
+    if (p == P_BASS)
+        v = bass_oct = (int8_t)clamp(d ? bass_oct + d : 0, -1, 1);
+    else
+        v = pad_oct = (int8_t)clamp(d ? pad_oct + d : 0, -2, 1);
+    cat(t, "OCTAVE "), s_text(v, u), cat(t, u);
+    pop(p == P_BASS ? "BASS" : "PADS", t, 1200u);
+}
+static void bp_oct(uint32_t down, uint32_t bt)    /* the PITCH page's OCT: -12 / +12 on the steps; both: 0; both
+                                                   * held a second, no step held: the bar shown cleared */
+{
+    static uint32_t t_both;
+    static uint8_t cleared;
+    uint32_t k, m = bp_held ? bp_held : 1u << bp_cur, ob = 1u << B_OCTDN | 1u << B_OCTUP;
+    char t[16], u[8];
+    if ((bt & ob) != ob)
+        t_both = 0, cleared = 0;
+    if (down & ob) {
+        int both = (bt & ob) == ob, d = both ? 0 : (down & (1u << B_OCTUP)) ? 12 : -12;
+        if (both)
+            t_both = plat_ms() | 1u;
+        for (k = 0; k < 16u; k++)
+            if (m >> k & 1u)
+                bp_st[bp_eb][k] = (int8_t)(both ? 0 : clamp(bp_st[bp_eb][k] + d, -12, 12));
+        bp_sync();
+        t[0] = 0;
+        if (bp_held && (bp_held & (bp_held - 1u)))
+            cat(t, "STEPS");
+        else
+            cat(t, "STEP "), u_text(bp_cur + 1u, u), cat(t, u);
+        u[0] = 0;
+        s_text(bp_st[bp_eb][bp_held ? __builtin_ctz(bp_held) : bp_cur], u), cat(u, " ST");
+        pop(t, u, 900u);
+    }
+    if (t_both && !cleared && !bp_held && plat_ms() - t_both >= 1000u) {
+        cleared = 1;
+        memset((void *)bp_st[bp_eb], 0, 16), bp_bar[bp_eb] = 0;
+        bp_sync();
+        pop(bp_eb ? "BAR 2" : "BAR 1", "CLEARED", 1300u);
+    }
+}
+static int env_page(void)                         /* ENV: the envelope page of the part on screen (-1: none) */
+{
+    int s = sec_of(page);
+    return s == SC_BREAK ? PG_BREAK : s == SC_BASS ? PG_BASS1 : s == SC_HITS ? PG_SFX4 : s == SC_PADS ? PG_PAD3 : -1;
+}
+static uint8_t save_used;                         /* (SAVE held: a key stored, so its letting go does nothing more) */
+static void slots_open(void)
+{
+    if (page != PG_SLOTS)
+        slot_back = page, page = PG_SLOTS;
+}
+static void slot_input(uint32_t down, uint32_t bt, int32_t turn)   /* PRESET turned; SAVE */
+{
+    static uint32_t t0;
+    static int held, opened, was;
+    int now = (int)(bt >> B_SAVE & 1u);
+    if (turn) {                                   /* PRESET: picks a slot (the page shows it), loads nothing */
+        slot_cur = (slot_cur + (turn > 0 ? 1 : NSLOT - 1)) % NSLOT;
+        slot_said[0] = 0;
+        slots_open();
+    }
+    if (down & (1u << B_SAVE)) {                  /* SAVE: the slots' page (again: back) */
+        held = 0, save_used = 0, t0 = plat_ms(), opened = page != PG_SLOTS;
+        if (opened)
+            slot_said[0] = 0;
+        slots_open();
+    }
+    if (now && !held && !save_used && plat_ms() - t0 >= 1000u)   /* held a second, no key: the slot picked */
+        held = 1, slot_save(slot_cur);
+    if (was && !now && !held && !save_used && !opened)
+        page = slot_back != PG_SLOTS ? slot_back : PG_MAIN;
+    was = now;
+}
+static uint8_t home_from, map_up;                 /* HOME held: the controls of the page it came from, while held */
+static uint32_t led_lit, led_dim;                 /* (the buttons lit and glowing: the tests') */
 typedef struct { int8_t sole_k, part; uint8_t chorded; } key_row_t;
 static key_row_t row_w = {-1, -1, 0}, row_b = {-1, -1, 0};
 static uint8_t shift_held;
@@ -1850,18 +2062,46 @@ static void input(void)
 {
     static const uint8_t WK[16] = PLAT_WHITE_KEYS, BK[11] = PLAT_BLACK_KEYS;
     static uint32_t prev, bprev;
-    uint32_t keys, k, lit = 0, btn = 0, bt, down;
+    static uint8_t octdn_used;                    /* (OCT- held and a key tapped (SHIFT), or OCT+ too (both): no octave
+                                                   *  down when it is let go) */
+    uint32_t keys, k, lit = 0, btn = 0, live, dimk = 0, bt, down, up, ob = 1u << B_OCTDN | 1u << B_OCTUP;
     int32_t d;
-    int sh;
+    int sh, save_held;
     touch_poll();
     keys = touch_keys();
     bt = plat_buttons();
     down = bt & ~bprev;
+    up = bprev & ~bt;
     bprev = bt;
-    sh = (int)((bt >> B_OCTDN) & 1u);
+    save_held = (int)(bt >> B_SAVE & 1u);
+    sh = (int)((bt >> B_OCTDN) & 1u) && page != PG_BRKP;   /* OCT- held: SHIFT for the keys (the PITCH page: OCT its own) */
     if (sh != (int)shift_held)
         shift_held = (uint8_t)sh, ui_dirty = 1;
-    if (sec_of(page) == SC_MIX) {                 /* MIX: white keys 1..4 mute the parts (independent toggles) */
+    if (down & (1u << B_OCTDN))
+        octdn_used = 0;
+    if (sh && (keys & ~prev))
+        octdn_used = 1;
+    bp_held = 0;
+    if (page == PG_BRKP)
+        for (k = 0; k < 16u; k++)
+            bp_held |= (uint16_t)((keys >> WK[k] & 1u) << k);
+    if (save_held || page == PG_SLOTS || page == PG_BRKP) {   /* the white keys as the slots (SAVE held: store; the
+                                                   * slots' page: load) or as the PITCH page's steps */
+        row_w.sole_k = -1; row_w.chorded = 0;
+        row_b.sole_k = -1; row_b.chorded = 0;
+        for (k = 0; k < 16u; k++)
+            if ((keys >> WK[k] & 1u) && !(prev >> WK[k] & 1u)) {
+                if (save_held) {
+                    if (k < (uint32_t)NSLOT)
+                        save_used = 1, slots_open(), slot_save((int)k);
+                } else if (page == PG_SLOTS) {
+                    if (k < (uint32_t)NSLOT)
+                        slot_go((int)k);
+                } else
+                    bp_cur = (uint8_t)k;
+                ui_dirty = 1;
+            }
+    } else if (sec_of(page) == SC_MIX) {                 /* MIX: white keys 1..4 mute the parts (independent toggles) */
         row_w.sole_k = -1; row_w.chorded = 0;
         row_b.sole_k = -1; row_b.chorded = 0;
         for (k = 0; k < (uint32_t)NPART; k++)
@@ -1888,32 +2128,53 @@ static void input(void)
             part[P_HITS].pat.now = remote_hit, part[P_HITS].pat.rest = 0;
         remote_hit = -1;
     }
-    {   /* EDIT: BREAK -> BASS -> MIX -> BREAK; FX: MASTER, again the main page; ALGO: the pages within; HOME: back */
+    {   /* EDIT: the parts' sections round, each at its view; FX, LFO, GLO: their own (again: the main page); ALGO: the
+         * pages within; HOME: back (held: the controls); SAVE: the slots; ENV: the part's envelope page; OCT: its octave */
+        static uint32_t home_t0;
         uint8_t was = page;
         int32_t a = plat_enc(EN_ALGO), s = plat_enc(EN_SELECT);
         slot_input(down, bt, plat_enc(EN_PRESET));
-        if (down & (1u << B_EDIT)) {             /* EDIT's sections round (BREAK -> BASS -> MIX), each at its view */
+        sel_fine = (uint8_t)(bt >> B_SEL & 1u);
+        if (down & (1u << B_EDIT)) {
             const sec_t *sc = &SEC[sec_of(page)];
             page = SEC[sc->button == B_EDIT ? sc->next : SC_BREAK].first;
         }
-        {   /* the other sections' own buttons (FX, LFO): open it, or again back to the main page */
+        {   /* the other sections' own buttons (FX, LFO, GLO): open it, or again back to the main page */
             int s;
             for (s = 1; s < NSEC; s++)
-                if (SEC[s].button != B_EDIT && (down & (1u << SEC[s].button)))
+                if (SEC[s].button != B_EDIT && SEC[s].button != NB && (down & (1u << SEC[s].button)))
                     page = sec_of(page) == s ? PG_MAIN : SEC[s].first;
         }
         if (down & (1u << B_HOME))
-            page = PG_MAIN;
+            home_from = page, home_t0 = plat_ms(), page = PG_MAIN;
+        map_up = (uint8_t)((bt >> B_HOME & 1u) && plat_ms() - home_t0 >= 450u);
+        if ((down & (1u << B_ENV)) && env_page() >= 0)   /* ENV: the envelope page (again: the section's view) */
+            page = (uint8_t)(page == env_page() ? SEC[sec_of(page)].first : env_page());
+        if (oct_part() >= 0) {                    /* OCT+: up at once; OCT-: down when let go, unless it was held as
+                                                   * SHIFT (a key tapped); both: back to none */
+            if ((down & ob) && (bt & ob) == ob)
+                oct_move(oct_part(), 0), octdn_used = 1;
+            else if (down & (1u << B_OCTUP))
+                oct_move(oct_part(), 1);
+            else if ((up & (1u << B_OCTDN)) && !octdn_used)
+                oct_move(oct_part(), -1);
+        }
+        if (page == PG_BRKP)
+            bp_oct(down, bt);
         if (a && page == was && page != PG_MAIN) {   /* ALGO: the section's pages, round to its view */
             const sec_t *sc = &SEC[sec_of(page)];
             page = (uint8_t)(sc->first + (page - sc->first + (a > 0 ? 1 : sc->n - 1)) % sc->n);
         }
+        if (page != PG_GLO2)                      /* (FACTORY armed: only while its page shows) */
+            fact_arm = 0;
         if (s)
             select_turn(s);
-        if (down & (1u << B_SEQ))                 /* SYNC on / off */
-            mc_internal(!mc_is_internal(), (float)int_bpm);
-        if ((down & (1u << B_PLAY)) && mc_is_internal())
-            mc_int_run(!mc_running());
+        if (down & (1u << B_PLAY)) {
+            if (mc_is_internal())
+                mc_int_run(!mc_running());
+            else
+                pop("SYNC", "THE DAW STARTS", 1300u);
+        }
         if (page != was) {
             act_k = -1;
             row_w.sole_k = -1; row_w.chorded = 0;
@@ -1924,11 +2185,28 @@ static void input(void)
             ui_dirty = 1;
         }
     }
+    if (bass.shift != (int8_t)(12 * bass_oct))    /* (BASS' OCT: taken at the next note; the pads' in the render) */
+        bass.shift = (int8_t)(12 * bass_oct);
     if ((d = plat_enc(EN_K1)) != 0) turn(0, d);
     if ((d = plat_enc(EN_K2)) != 0) turn(1, d);
     if ((d = plat_enc(EN_K3)) != 0) turn(2, d);
     if ((d = plat_enc(EN_K4)) != 0) turn(3, d);
-    if (sec_of(page) == SC_MIX) {                 /* MIX: the parts' keys lit while heard (dark: muted) */
+    if (page == PG_SLOTS) {                       /* the slots: lit holds settings; the one playing blinks, loading fast */
+        int blink = (plat_ms() / 200u) & 1u, fast = (plat_ms() / 100u) & 1u;
+        for (k = 0; k < (uint32_t)NSLOT; k++)
+            if ((int)k == slot_load ? fast : (int)k == slot_now ? !blink : (slot_full >> k & 1u))
+                lit |= 1u << WK[k];
+    } else if (page == PG_BRKP) {                 /* PITCH: lit a step pitched; the one picked blinks; the one
+                                                   * playing (in the bar shown) glows */
+        int blink = (plat_ms() / 200u) & 1u;
+        for (k = 0; k < 16u; k++)
+            if (k == bp_cur ? !blink : bp_st[bp_eb][k] != 0)
+                lit |= 1u << WK[k];
+        if (shown_tick >= 0 && shown_phase >= 0.0f && ((shown_tick / 96) & 1) == bp_eb) {
+            k = (uint32_t)(shown_phase * 16.0f) & 15u;
+            dimk = 1u << WK[k] & ~lit;
+        }
+    } else if (sec_of(page) == SC_MIX) {          /* MIX: the parts' keys lit while heard (dark: muted) */
         for (k = 0; k < (uint32_t)NPART; k++)
             if (!part[k].mute)
                 lit |= 1u << WK[k];
@@ -1944,12 +2222,34 @@ static void input(void)
                     lit |= 1u << BK[k];
         }
     }
-    if (page != PG_MAIN)                          /* the section's button lit */
+    /* the buttons: only those that do something here glow; lit: the section's own, SAVE on the slots, PLAY (green)
+     * while running, OCT- or OCT+ by the octave's sign. SEQ, ARP, REC: dark (nothing yet) */
+    live = 1u << B_FX | 1u << B_LFO | 1u << B_EDIT | 1u << B_HOME | 1u << B_SAVE | 1u << B_GLO | 1u << B_PLAY;
+    if (page != PG_MAIN && page != PG_SLOTS)
+        live |= 1u << B_SEL;
+    if (env_page() >= 0)
+        live |= 1u << B_ENV;
+    if (page == PG_BRKP)
+        live |= 1u << B_OCTDN | 1u << B_OCTUP;
+    if (oct_part() >= 0) {
+        int sg = oct_sign(oct_part());
+        live |= 1u << B_OCTDN | 1u << B_OCTUP;
+        btn |= sg < 0 ? 1u << B_OCTDN : sg > 0 ? 1u << B_OCTUP : 0u;
+    }
+    if (page != PG_MAIN && SEC[sec_of(page)].button != NB)
         btn |= 1u << SEC[sec_of(page)].button;
+    if (page == PG_SLOTS)
+        btn |= 1u << B_SAVE;
+    if (mc_running())
+        btn |= 1u << B_PLAY;
     if (shift_held)
         btn |= 1u << B_OCTDN;
-    plat_glow(1);
-    plat_leds(btn, lit);
+    led_lit = btn, led_dim = live & ~btn;
+    {
+        uint32_t play = 1u << B_PLAY, b = (btn & ~play) | (btn & play ? LED_PLAY_GREEN : 0u),
+                 dm = (led_dim & ~play) | (led_dim & play ? LED_PLAY_GREEN : 0u);
+        plat_lights(b, lit, dm, dimk, 2);
+    }
 }
 void app_input_only(void) { input(); }
 
@@ -2067,6 +2367,9 @@ static void kn_text(const knob_t *k, float v, char *val)   /* how a value reads 
     case F_RATIO: f1_text(v, val); cat(val, ":1"); break;
     case F_MS1: f1_text(v, val); cat(val, "ms"); break;
     case F_SDLYT: dly_text(fx_kn[FX_SDLY][0], val); break;
+    case F_BPM: u_text((uint32_t)(v + 0.5f), val); break;
+    case F_N: u_text((uint32_t)v, val); break;
+    case F_PCTN: u_text((uint32_t)v, val); cat(val, "%"); break;
     }
 }
 /* box i of the page showing: its name ("K1 CUT"), its value, where it sits (num in lo..hi) */
@@ -3427,6 +3730,8 @@ static void draw_lfo_stage(void)
     cv_blit(0, 62);
 }
 
+static void draw_pitch(void);
+static void draw_glo_stage(void);
 static void draw_page(void)
 {
     int sc = sec_of(page);
@@ -3444,7 +3749,13 @@ static void draw_page(void)
     else if (sc == SC_LFO) upper(lfo_pre >= 0 ? LFO_PRE[lfo_pre].name : "custom", hdr_r);
 
     /* Z2 Context strip strings (eliminates all empty dead bands) */
-    if (sc == SC_BREAK) {
+    if (page == PG_BRKP) {                        /* the PITCH page: the bar shown and its own pitch */
+        cat(ctx_l, bp_eb ? "BAR 2  " : "BAR 1  "); s_text(bp_bar[bp_eb], u); cat(ctx_l, u); cat(ctx_l, " ST");
+        cat(ctx_r, "SEL: BAR");
+    } else if (sc == SC_GLO) {
+        cat(ctx_l, page == PG_GLO1 ? "CLOCK AND TEMPO" : "SYSTEM");
+        cat(ctx_r, page == PG_GLO1 ? "ALGO: SYSTEM" : "ALGO: GLOBAL");
+    } else if (sc == SC_BREAK) {
         if (fit_slice) cat(ctx_l, "SLICE (0 ST)");
         else if (BRK->pat.now >= 0) {
             float bpm = mc_bpm() > 1.0f ? mc_bpm() : (float)int_bpm;
@@ -3539,7 +3850,9 @@ static void draw_page(void)
     }
 
     /* Draw Z3 Stage FIRST (y = 52..195) so an active 62px Top Ribbon cleanly overlaps only Z3's top 10px breathing pad */
-    if (sc == SC_BREAK)      draw_break_stage(page == PG_BREAK);
+    if (page == PG_BRKP)     draw_pitch();
+    else if (sc == SC_GLO)   draw_glo_stage();
+    else if (sc == SC_BREAK) draw_break_stage(page == PG_BREAK);
     else if (page == PG_BASSV) draw_bass_view();
     else if (sc == SC_BASS)  draw_bass_edit();
     else if (page == PG_PADSV) draw_pads_view();
@@ -3554,6 +3867,66 @@ static void draw_page(void)
 
     draw_top_band(PAGE[page].title, (int)(page - SEC[sc].first), (int)SEC[sc].n, hdr_r, ctx_l, ctx_r, accent, page == PG_MIXV, 1);
     draw_dock(accent);
+}
+
+static const felucca_font_t *fit_font(const char *t, int32_t w)   /* the largest font t fits w in (L and M: capitals) */
+{
+    return text_w(&FONT_L, t) <= w ? &FONT_L : text_w(&FONT_M, t) <= w ? &FONT_M : &FONT_B;
+}
+/* the break's PITCH page (Z3): the step picked and its pitch large; the lane below as bars (up from the 0 line up,
+ * down down; the picked or held ones in the break's colour; the one playing marked under it; the bar's own pitch a line) */
+static void draw_pitch(void)
+{
+    char t[24], u[12];
+    int32_t k, mid = 80, h = 134, play = -1, multi = bp_held && (bp_held & (bp_held - 1u));
+    cv_begin(240, (uint32_t)h, COL_BG);
+    t[0] = 0;
+    if (multi) { u_text((uint32_t)__builtin_popcount(bp_held), u); cat(t, u); cat(t, " STEPS"); }
+    else { cat(t, "STEP "); u_text(bp_cur + 1u, u); cat(t, u); }
+    cv_text(8, 6, &FONT_M, t, COL_TEXT_HI);
+    s_text(bp_st[bp_eb][bp_held ? __builtin_ctz(bp_held) : bp_cur], u);
+    cv_text(232 - text_w(&FONT_L, u), 2, &FONT_L, u, COL_BREAK);
+    if (shown_tick >= 0 && shown_phase >= 0.0f && ((shown_tick / 96) & 1) == bp_eb)
+        play = (int32_t)(shown_phase * 16.0f) & 15;
+    for (k = 0; k < 16; k += 4)                   /* the beats */
+        cv_rect(k * 15, 40, k ? 1 : 2, 90, COL_GRID_BAR);
+    cv_rect(0, mid - 36, 240, 1, COL_GRID), cv_rect(0, mid + 36, 240, 1, COL_GRID);   /* +12, -12 */
+    cv_rect(0, mid, 240, 1, COL_BORDER);
+    if (bp_bar[bp_eb])
+        cv_rect(0, mid - 3 * bp_bar[bp_eb], 240, 2, COL_TEXT_DIM);
+    for (k = 0; k < 16; k++) {
+        int32_t v = bp_st[bp_eb][k], x = k * 15 + 2, on = k == bp_cur || (bp_held >> k & 1u);
+        uint16_t c = on ? COL_BREAK : COL_TEXT_HI;
+        if (v > 0) cv_rect(x, mid - 3 * v, 11, 3 * v, c);
+        else if (v < 0) cv_rect(x, mid + 1, 11, -3 * v, c);
+        else cv_rect(x, mid - 1, 11, 3, on ? COL_BREAK : COL_TEXT_DIM);
+        if (k == play)
+            cv_rect(x, 124, 11, 6, COL_TEXT_HI);
+    }
+    cv_blit(0, 62);
+}
+/* GLO's pages (Z3): what they set, large (the dock below has the knobs) */
+static void draw_glo_stage(void)
+{
+    char t[32], u[16];
+    cv_begin(240, 134, COL_BG);
+    if (page == PG_GLO1) {
+        float bpm = mc_bpm() > 1.0f ? mc_bpm() : (float)int_bpm;
+        u_text((uint32_t)(bpm + 0.5f), t); cat(t, " BPM");
+        cv_text((240 - text_w(&FONT_L, t)) / 2, 8, &FONT_L, t, COL_TEXT_HI);
+        t[0] = 0; cat(t, mc_is_internal() ? "INTERNAL CLOCK" : "SYNC TO DAW");
+        cv_text((240 - text_w(&FONT_M, t)) / 2, 50, &FONT_M, t, mc_is_internal() ? COL_MASTER : COL_ARM);
+        t[0] = 0; cat(t, "PRESETS LOAD AT "); cat(t, SLOTQ_S[slot_qi]);
+        cv_text((240 - text_w(&FONT_B, t)) / 2, 96, &FONT_B, t, COL_TEXT_MID);
+    } else {
+        t[0] = 0; cat(t, "CPU "); u_text((uint32_t)plat_cpu_pct(), u); cat(t, u); cat(t, "%");
+        cv_text((240 - text_w(&FONT_L, t)) / 2, 8, &FONT_L, t, COL_TEXT_HI);
+        t[0] = 0; cat(t, "XRUNS "); u_text((uint32_t)plat_xruns(), u); cat(t, u);
+        cv_text((240 - text_w(&FONT_M, t)) / 2, 50, &FONT_M, t, COL_TEXT_MID);
+        cv_text((240 - text_w(&FONT_B, fact_arm ? "FACTORY ARMED: TURN K4" : "FACTORY: K1 RIGHT, K4")) / 2, 96, &FONT_B,
+                fact_arm ? "FACTORY ARMED: TURN K4" : "FACTORY: K1 RIGHT, K4", fact_arm ? COL_CLIP : COL_TEXT_DIM);
+    }
+    cv_blit(0, 62);
 }
 
 static void draw_slots(void)
@@ -3607,14 +3980,90 @@ static void draw_slots(void)
             cv_rect(x, 89, 2, 40, c); cv_rect(x + 22, 89, 2, 40, c);
             cv_text(x + (24 - text_w(&FONT_B, d)) / 2, 101, &FONT_B, d, sel ? COL_ARM : COL_TEXT_MID);
         }
+        if (k == slot_now)                        /* (the one playing: a bar under it) */
+            cv_rect(x, 130, 24, 3, COL_BREAK);
     }
     cv_blit(0, 62);
-    draw_top_band("PRESET", 0, 1, hdr_r, t, "HOLD: STORE", accent, 0, 0);
+    draw_top_band("PRESET", 0, 1, hdr_r, t, "SAVE+KEY", accent, 0, 0);
     cv_begin(240, 44, COL_SURF1);
     cv_rect(0, 0, 240, 1, COL_BORDER);
-    cv_text(10, 14, &FONT_B, "SAVE load", COL_TEXT_HI);
-    cv_text(230 - text_w(&FONT_B, "HOLD store"), 14, &FONT_B, "HOLD store", accent);
+    cv_text(10, 14, &FONT_B, "KEY 1-8 load", COL_TEXT_HI);
+    cv_text(230 - text_w(&FONT_B, "SAVE+KEY store"), 14, &FONT_B, "SAVE+KEY store", accent);
     cv_blit(0, 196);
+}
+
+static void draw_pop(void)                        /* the large message (pop): two lines, the screen its own */
+{
+    const felucca_font_t *f;
+    cv_begin(240, 120, C_BLACK);
+    f = fit_font(pop_t[0], 232);
+    cv_text((240 - text_w(f, pop_t[0])) / 2, 14, f, pop_t[0], C_WHITE);
+    f = fit_font(pop_t[1], 232);
+    cv_text((240 - text_w(f, pop_t[1])) / 2, 66, f, pop_t[1], C_HI);
+    cv_blit(0, 60);
+}
+
+/* HOME held: the controls of the page it came from, a line each (the control, what it does there) */
+static void draw_map(void)
+{
+    static const char *const ALL[][2] = {{"EDIT", "next part"}, {"ALGO", "page"}, {"SAVE", "presets"},
+                                         {"GLO", "clock, tempo"}, {"FX  LFO", "effects"}};
+    const char *L[10][2];
+    int n = 0, i, h, sc = sec_of(home_from);
+    if (sc == SC_SLOTS) {
+        L[n][0] = "KEY 1-8", L[n++][1] = "load at bar";
+        L[n][0] = "SAVE+KEY", L[n++][1] = "store there";
+        L[n][0] = "SAVE hold", L[n++][1] = "store picked";
+        L[n][0] = "PRESET", L[n++][1] = "pick a slot";
+    } else if (home_from == PG_BRKP) {
+        L[n][0] = "WHITE", L[n++][1] = "pick a step";
+        L[n][0] = "WHITE+K1", L[n++][1] = "step pitch";
+        L[n][0] = "K2", L[n++][1] = "bar pitch";
+        L[n][0] = "SELECT", L[n++][1] = "bar 1 / 2";
+        L[n][0] = "OCT - +", L[n++][1] = "12 down / up";
+        L[n][0] = "OCT both", L[n++][1] = "step to 0";
+        L[n][0] = "both 1 s", L[n++][1] = "clear the bar";
+    } else if (sc == SC_MIX) {
+        L[n][0] = "WHITE 1-4", L[n++][1] = "mute a part";
+        L[n][0] = "K1-K4", L[n++][1] = "levels, sends";
+    } else if (sc == SC_GLO) {
+        L[n][0] = "K1", L[n++][1] = "clock INT/SYNC";
+        L[n][0] = "K3", L[n++][1] = "preset load bars";
+        L[n][0] = "ALGO", L[n++][1] = "factory, CPU";
+    } else {
+        int p = key_part();
+        L[n][0] = "WHITE", L[n++][1] = p == P_BASS ? "bass lines" : p == P_HITS ? "sfx patterns" : p == P_PADS ? "pad patterns" : "breaks";
+        L[n][0] = "BLACK", L[n++][1] = "variations";
+        if (sc == SC_BASS || sc == SC_PADS)
+            L[n][0] = "OCT - +", L[n++][1] = sc == SC_BASS ? "bass octave" : "pad octave";
+        if (sc == SC_HITS)
+            L[n][0] = "OCT - +", L[n++][1] = "pitch 12 st";
+        if (sc == SC_PADS || sc == SC_LFO || home_from == PG_REVERB || home_from == PG_MOD)
+            L[n][0] = "SELECT", L[n++][1] = sc == SC_PADS ? "pad sound" : sc == SC_LFO ? "lfo preset" : "type";
+        if (sc == SC_BREAK || sc == SC_BASS || sc == SC_HITS || sc == SC_PADS)
+            L[n][0] = "ENV", L[n++][1] = sc == SC_BREAK ? "break page" : sc == SC_BASS ? "filter, decay" : "envelope";
+        if (home_from == PG_MAIN)
+            L[n][0] = "K1  K2", L[n++][1] = "tempo, bass";
+        else
+            L[n][0] = "SEL hold", L[n++][1] = "fine knobs";
+    }
+    for (i = 0; i < 5 && n < 10; i++)
+        if (!(sc == SC_MIX && i == 0))
+            L[n][0] = ALL[i][0], L[n++][1] = ALL[i][1];
+    cv_begin(240, 30, C_BLACK);
+    cv_text(8, 5, &FONT_B, "CONTROLS", C_WHITE);
+    cv_text(232 - text_w(&FONT_B, home_from == PG_MAIN ? "MAIN" : PAGE[home_from].title), 5, &FONT_B,
+            home_from == PG_MAIN ? "MAIN" : PAGE[home_from].title, C_GRAY);
+    cv_blit(0, 0);
+    for (h = 0; h < 2; h++) {                     /* (two halves: the canvas holds less than the screen) */
+        cv_begin(240, 90, C_BLACK);
+        for (i = h * 5; i < n && i < h * 5 + 5; i++) {
+            cv_text(8, 1 + (i - h * 5) * 18, &FONT_B, L[i][0], C_HI);
+            cv_text(104, 1 + (i - h * 5) * 18, &FONT_B, L[i][1], C_WHITE);
+        }
+        cv_blit(0, (uint32_t)(30 + h * 90));
+    }
+    bottom_bar("let go of HOME", "");
 }
 
 static void draw_home(void)
@@ -3781,19 +4230,22 @@ static void draw_home(void)
 
 static void draw(void)
 {
-    static int slots_was;
-    if (slot_up()) {
-        if (!slots_was) lcd_fill(0, 0, 240, 240, COL_BG);
-        slots_was = 1;
-        draw_slots();
-        return;
-    }
-    if (slots_was) {
-        slots_was = 0;
+    static int over_was;
+    int over = map_up ? 3 : (int32_t)(pop_until - plat_ms()) > 0 ? 2 : page == PG_SLOTS ? 1 : 0;
+    if (over != over_was) {                       /* (a message, the map, the slots: the screen its own, then back) */
         lcd_fill(0, 0, 240, 240, COL_BG);
+        over_was = over;
     }
-    if (page) draw_page();
-    else draw_home();
+    if (over == 3)
+        draw_map();
+    else if (over == 2)
+        draw_pop();
+    else if (over == 1)
+        draw_slots();
+    else if (page)
+        draw_page();
+    else
+        draw_home();
 }
 
 void app_ui_init(void)
@@ -3894,6 +4346,42 @@ int app_expect(const char *what, int *got)
         *got = BRK->mute | BAS->mute << 1 | part[P_HITS].mute << 2 | part[P_PADS].mute << 3;
     else if (!strcmp(what, "bassrest"))
         *got = BAS->pat.rest;
+    else if (!strcmp(what, "slotnow"))           /* the slot loaded last (1..8), 0 none */
+        *got = slot_now + 1;
+    else if (!strcmp(what, "ledlit"))            /* the buttons lit (bits B_*) */
+        *got = (int)led_lit;
+    else if (!strcmp(what, "leddim"))            /* the buttons glowing (doing something here) */
+        *got = (int)led_dim;
+    else if (!strcmp(what, "bassoct"))
+        *got = bass_oct;
+    else if (!strcmp(what, "padoct"))
+        *got = pad_oct;
+    else if (!strcmp(what, "sfxpitch"))
+        *got = sfx_pitch;
+    else if (!strcmp(what, "clock"))             /* 1 the internal clock, 0 SYNC */
+        *got = mc_is_internal();
+    else if (!strcmp(what, "factarm"))
+        *got = fact_arm;
+    else if (!strcmp(what, "bpst"))              /* the PITCH page: the picked step's pitch, in the bar shown */
+        *got = bp_st[bp_eb][bp_cur];
+    else if (!strcmp(what, "bpbar"))
+        *got = bp_bar[bp_eb];
+    else if (!strcmp(what, "bpany"))
+        *got = bp_any;
+    else if (!strcmp(what, "bpcur"))
+        *got = bp_cur + 1;
+    else if (!strcmp(what, "bpeb"))
+        *got = bp_eb + 1;
+    else if (!strcmp(what, "bpsum"))             /* every step of both bars, summed */
+    { int i, a = 0; for (i = 0; i < 32; i++) a += bp_st[i >> 4][i & 15]; *got = a; }
+    else if (!strcmp(what, "map"))               /* HOME held: the controls map up */
+        *got = map_up;
+    else if (!strcmp(what, "pop"))               /* a large message up */
+        *got = (int32_t)(pop_until - plat_ms()) > 0;
+    else if (!strcmp(what, "bassshift"))
+        *got = bass.shift;
+    else if (!strcmp(what, "padkey"))
+        *got = stab.key;
     else
         return 0;
     return 1;

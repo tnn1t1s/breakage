@@ -1,0 +1,108 @@
+# The break's PITCH page (BREAK 3/3): the white keys are the 16 steps (tap: pick; held: K1 sets them together), K1
+# the step's pitch, K2 the bar's, SELECT bar 1 / 2, OCT -12 / +12 (both: 0; held a second, no step: the bar cleared).
+# Kept in a preset slot. (An empty lane plays as before: every other test's wav is unchanged)
+wait 300
+tap EDIT
+wait 100
+spin ALGO 1
+wait 100
+spin ALGO 1
+wait 100
+expect page 3
+expect bpany 0
+expect bpeb 1
+tapkey w4
+wait 100
+expect bpcur 5
+spin K1 9
+wait 100
+expect bpst 9
+expect bpany 1
+tap OCT+
+wait 100
+expect bpst 12
+expect pop 1
+tap OCT-
+wait 100
+expect bpst 0
+expect bpany 0
+spin K1 9
+wait 100
+key w12 down
+key w13 down
+wait 100
+spin K1 -2
+wait 100
+key w12 up
+key w13 up
+wait 100
+expect bpsum 5
+spin K2 -2
+wait 100
+expect bpbar -2
+turn SELECT 1
+wait 100
+expect bpeb 2
+expect bpst 0
+expect bpbar 0
+spin K2 -2
+wait 100
+expect bpbar -2
+turn SELECT 1
+wait 1500
+expect bpeb 1
+shot p1_pitch.png
+tap PLAY
+wait 500
+wav p_play.wav
+wait 3000
+wavstop
+shot p2_playing.png
+leds
+press HOME
+wait 600
+expect map 1
+shot p3_map.png
+release HOME
+wait 100
+expect page 0
+tap PLAY
+wait 200
+# a preset slot keeps the lane: store in slot 1, clear both bars, load slot 1
+press SAVE
+wait 100
+tapkey w0
+wait 100
+release SAVE
+wait 100
+tap EDIT
+wait 100
+spin ALGO 1
+wait 100
+spin ALGO 1
+wait 100
+expect page 3
+press OCT-
+press OCT+
+wait 1300
+release OCT-
+release OCT+
+wait 100
+expect bpbar 0
+turn SELECT 1
+wait 100
+press OCT-
+press OCT+
+wait 1300
+release OCT-
+release OCT+
+wait 100
+expect bpsum 0
+expect bpany 0
+tap SAVE
+wait 100
+tapkey w0
+wait 3500
+expect bpany 1
+expect bpsum 5
+expect bpbar -2

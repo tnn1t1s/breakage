@@ -2,12 +2,12 @@
 
 Breakage turns the M-VAVE FM-1 into a four-part drum and bass / jungle groovebox synced to internal or USB MIDI clock:
 
-- **BREAK:** 16 classic one-bar breaks on the white keys with 11 per-break slice variations on the black keys, crossfade, varispeed/slice fit, loop length, and nudge.
-- **BASS:** 16 two-bar basslines with variations, dual-oscillator synth, resonant LP/BP filter with live modulation curve, LFO, drive, and sub shaper.
-- **SFX:** 16 synthesized jungle FX patterns with variations, dedicated dub delay, reverb send, and compressor.
-- **PADS:** 16 two-bar dub chord stab patterns with variations, analog chord synth, notch motion, and chord-synced LFO.
+- **BREAK:** 16 classic one-bar breaks on the white keys with 11 per-break slice variations on the black keys, crossfade, varispeed/slice fit, loop length, nudge, and a 2-bar x 16-step per-slice PITCH lane.
+- **BASS:** 16 two-bar basslines with variations, dual-oscillator synth, resonant LP/BP filter with live modulation curve, LFO, drive, sub shaper, and `OCT-/+` octave shift.
+- **SFX:** 16 synthesized jungle FX patterns with variations, dedicated dub delay, reverb send, compressor, and `OCT-/+` pitch shift.
+- **PADS:** 16 two-bar dub chord stab patterns with variations, analog chord synth, notch motion, chord-synced LFO, and `OCT-/+` octave shift.
 - **MIX / FX / LFO:** 4-channel mixer with live meters and sends to stereo ping-pong delay, 11 reverb modes, chorus/phaser/lofi mod, master compressor/pump/EQ/tape/limiter, and a 3-stage routed LFO.
-- **Performance Keys:** Single tap switches cleanly to a singleton pattern or variation (tap the sole active key to rest); hold multiple keys together to chord/iterate; hold `OCT-` (Shift) + tap to add/remove without resetting.
+- **Performance Keys & Shortcuts:** Single tap switches cleanly to a singleton pattern or variation (tap the sole active key to rest); hold multiple keys together to chord/iterate; hold `OCT-` (Shift) + tap to add/remove without resetting; hold `SEL` for fine knob steps; `ENV` jumps to the active part's envelope/filter page; `GLO` opens clock/tempo/load/factory/CPU pages; `SAVE` + white keys `1..8` load/store scenes; hold `HOME` for a context-aware controls map.
 
 ## Quick Start
 

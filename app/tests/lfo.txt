@@ -4,7 +4,7 @@ tap PLAY
 wait 300
 tap LFO
 wait 100
-expect page 29
+expect page 30
 expect lfoto 0
 turn K2 25
 turn K1 1
@@ -25,17 +25,17 @@ wait 1500
 shot l2_view.png
 turn ALGO 1
 wait 100
-expect page 30
+expect page 31
 shot l3_out.png
 turn ALGO 1
 wait 100
-expect page 31
+expect page 32
 turn K2 2
 expect lfopre -1
 shot l4_st1.png
 turn ALGO 3
 wait 100
-expect page 29
+expect page 30
 tap LFO
 wait 100
 expect page 0
