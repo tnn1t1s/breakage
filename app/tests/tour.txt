@@ -1,0 +1,163 @@
+# every page, every knob turned both ways, a screen each; the audio throughout (sends, the LFO on both routes)
+wait 300
+tap PLAY
+wav tour.wav
+wait 500
+shot t00_main.png
+turn K1 2
+turn K2 -3
+tap EDIT
+wait 150
+shot t01_breakv.png
+turn ALGO 1
+turn K1 3
+turn K2 1
+turn K3 1
+turn K4 -2
+wait 150
+shot t02_break.png
+tap EDIT
+wait 150
+shot t03_bassv.png
+turn ALGO 1
+turn K1 -5
+turn K2 4
+turn K3 6
+turn K4 -3
+wait 150
+shot t04_bass1.png
+turn ALGO 1
+turn K1 3
+turn K2 8
+turn K3 5
+turn K4 -10
+wait 150
+shot t05_bass2.png
+tap EDIT
+wait 150
+tapkey w0
+tapkey w5
+turn K1 -3
+turn K2 2
+turn K3 10
+turn K4 15
+wait 100
+shot t05b_hits.png
+tap EDIT
+wait 150
+key w2 down
+turn SELECT 1
+wait 300
+turn K2 -6
+turn K3 4
+tapkey b5
+wait 400
+shot t05c_pads.png
+key w2 up
+tap EDIT
+wait 150
+shot t06_mixv.png
+turn ALGO 1
+turn K1 -2
+turn K2 20
+turn K3 15
+turn K4 10
+wait 150
+shot t07_mix1.png
+turn ALGO 1
+turn K1 -1
+turn K2 10
+turn K3 12
+turn K4 8
+wait 600
+shot t08_mix2.png
+turn ALGO 1
+turn K1 1
+turn K3 6
+wait 150
+shot t08b_mix3.png
+turn ALGO 1
+turn K1 2
+turn K3 4
+wait 150
+shot t08c_mix4.png
+tap FX
+wait 600
+shot t09_fxv.png
+turn ALGO 1
+turn K1 20
+turn K2 15
+turn K3 -5
+turn K4 -4
+wait 150
+shot t10_master.png
+turn ALGO 1
+turn K1 3
+turn K2 -2
+turn K3 4
+turn K4 10
+wait 150
+shot t11_tone.png
+turn ALGO 1
+turn K1 2
+turn K2 6
+turn K3 -4
+turn K4 -10
+wait 150
+shot t12_delay.png
+turn ALGO 1
+turn SELECT 3
+turn K1 -4
+turn K2 5
+turn K3 2
+turn K4 6
+wait 150
+shot t13_reverb.png
+turn ALGO 1
+turn SELECT 2
+turn K1 4
+turn K2 -3
+turn K3 5
+turn K4 2
+wait 150
+shot t14_mod.png
+tap LFO
+wait 150
+turn K2 20
+turn SELECT 2
+wait 600
+shot t15_lfov.png
+turn ALGO 1
+turn K3 4
+turn K4 3
+turn K1 1
+turn K3 -6
+turn K4 5
+wait 150
+shot t16_lfo.png
+turn ALGO 1
+turn K1 2
+turn K2 1
+turn K3 3
+turn K4 1
+wait 150
+shot t17_st1.png
+turn ALGO 1
+turn K1 -1
+turn K2 3
+turn K3 -2
+wait 150
+shot t18_st2.png
+turn ALGO 1
+turn K1 1
+turn K2 2
+turn K3 4
+turn K4 -1
+wait 600
+shot t19_st3.png
+tap HOME
+tapkey w3
+tapkey b4
+wait 3000
+shot t20_main.png
+wavstop

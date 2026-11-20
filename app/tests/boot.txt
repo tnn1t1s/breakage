@@ -1,0 +1,12 @@
+wait 300
+tap PLAY
+wait 500
+expect run 1
+tap PLAY
+wait 100
+expect run 0
+tap SEQ
+wait 100
+tap PLAY
+wait 300
+expect run 0

@@ -1,0 +1,41 @@
+wait 300
+wait 100
+tap PLAY
+wait 300
+tap LFO
+wait 100
+expect page 29
+expect lfoto 0
+turn K2 25
+turn K1 1
+wait 100
+expect lfoto 1
+turn K1 -3
+expect lfoto 0
+turn K1 2
+expect lfoto 1
+wav lfo_break.wav
+wait 2900
+wavstop
+shot l1_view.png
+turn SELECT 5
+wait 100
+expect lfopre 5
+wait 1500
+shot l2_view.png
+turn ALGO 1
+wait 100
+expect page 30
+shot l3_out.png
+turn ALGO 1
+wait 100
+expect page 31
+turn K2 2
+expect lfopre -1
+shot l4_st1.png
+turn ALGO 3
+wait 100
+expect page 29
+tap LFO
+wait 100
+expect page 0

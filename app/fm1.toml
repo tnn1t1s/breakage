@@ -1,0 +1,14 @@
+# Breakage build settings (fm1-base tools/build.py)
+name = "BREAKAGE"
+id_prefix = "FM-1_79"
+usb_manufacturer = "breakage"
+usb_product = "BREAKAGE FM-1"
+o2 = ["dsp_o2.c"]
+cpu2 = true
+cpu2_fallback = true
+mirror = true
+words = "words.tsv"
+tagline = "16 breaks on the white keys, in time with MIDI clock"
+repo = "https://github.com/tnn1t1s/breakage"
+licence = "MPL-2.0"
+credits = "Built on fm1-base by Charles Vestal."

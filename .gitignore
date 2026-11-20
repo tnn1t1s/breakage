@@ -1,0 +1,9 @@
+work/
+build/
+.DS_Store
+__pycache__/
+*.pyc
+breaks.h
+hits.h
+app/web/
+build-out/

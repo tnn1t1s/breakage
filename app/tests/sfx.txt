@@ -1,0 +1,73 @@
+# SFX (the jungle FX, made: shared/jfx.c): EDIT x3 from the main page; resting at first; a white key sets a pattern,
+# a black key its variation (each heard every other bar line: two bars); ALGO the pages (OSC, MOTION, TONE, ENV, COMP,
+# DELAY), each a picture; the channel's delay rings on after, its reverb the reverb bus's; the break and the bass stay as they are
+wait 300
+tap EDIT
+tap EDIT
+tap EDIT
+wait 100
+expect page 6
+expect sfxrest 1
+shot s0_rest.png
+wav sfx.wav
+key w0 down
+wait 60
+key w0 up
+wait 50
+expect sfxpat 0
+expect sfxrest 0
+expect break 0
+expect bassline 0
+tap PLAY
+wait 300
+expect sfxon 1
+shot s1_wheelup.png
+key w4 down
+key b9 down
+wait 60
+key w4 up
+key b9 up
+wait 50
+expect sfxpat 0
+wait 3000
+expect sfxpat 4
+expect sfxvar 10
+shot s2_laser_stutter.png
+turn ALGO 1
+wait 200
+expect page 7
+shot s3_osc.png
+turn K1 10
+turn ALGO 1
+wait 200
+expect page 8
+shot s4_motion.png
+turn ALGO 1
+wait 200
+expect page 9
+shot s5_tone.png
+turn ALGO 1
+wait 200
+expect page 10
+shot s6_env.png
+turn ALGO 1
+wait 200
+expect page 11
+wait 300
+shot s7_comp.png
+turn ALGO 1
+wait 200
+expect page 12
+shot s8_delay.png
+turn ALGO 1
+wait 200
+expect page 6
+key w4 down
+wait 60
+key w4 up
+wait 3500
+expect sfxrest 1
+wavstop
+tap EDIT
+wait 100
+expect page 13

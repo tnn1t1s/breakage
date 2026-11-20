@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* bass: the bass track's voice and its 2-bar sequencer, matching Tone.js voice behaviour:
+ *   osc (sine / saw / square; fat: N detuned copies; fm: 2-operator FM, a square modulator) -> high-pass
+ *   -> filter (low-pass or band-pass: cutoff + envelope + a clock-synced LFO or threecycle) -> drive (tanh)
+ *   ; + a clean sine sub ; -> amp envelope -> level
+ *
+ * Tone's own behaviour is kept where it shapes the sound: envelopes attack linearly from where they are and decay or
+ * release as Tone's "exponential" (an approach with time constant ln(t + 1) / ln(200) s, then a straight line over
+ * the last 10 %); a fat stack's copies are each at -6 - 1.1 N dB, spread evenly over the detune; glide is an
+ * approach with time constant glide / 2; a low-pass's Q is in dB (Web Audio's), a band-pass's linear.
+ *
+ * The LFOs read the clock, not a free-running phase: tick k since bar 1 (24 a beat) and its fraction, so the
+ * movement is locked to the bar (in the simulator they start with the transport: the same thing at a steady tempo).
+ *
+ *   bass_init(&v)                               once
+ *   bass_set(&v, &sound)                        a sound's settings (from the main loop: a copy taken at the next note)
+ *   bass_clock(&v, tick, frac, samples_per_tick) each sample, before bass_tick: the sequencer and the LFO's place;
+ *                                               tick < 0: stopped (the note in progress is released)
+ *   bass_tick(&v) -> float                      one sample, about -1..1 (the level setting included)
+ *   bass_line(&v, notes, n)                     the pattern to play: n notes {step 0..31, length in 16ths, MIDI note}
+ *   bass_note(&v, midi, samples)                a note now, outside the pattern (auditioning)
+ *   bass_live(&v, &sound)                       a knob's turn: the continuous settings (cutoff, Q, envelope amount and
+ *                                               decay, LFO rate and depth, drive, sub, glide) at once, mid-note
+ *
+ * Float, fastmath.h and fx.h only. */
+#pragma once
+#include <stdint.h>
+#include "fx.h"
+
+enum { BASS_SINE, BASS_SAW, BASS_SQUARE, BASS_FATSAW, BASS_FATSQUARE, BASS_FMSINE, BASS_FMSQUARE };
+enum { BASS_LP, BASS_BP };
+/* the LFO: off, a rate (2m 1m 2n 4n 8n 8t 16n 16t 32n), or threecycle (stages s1..s3 in 16ths) or threecycle over
+ * two bars (the stages stretched in proportion to fill 32 16ths) */
+enum { BASS_LFO_OFF, BASS_2M, BASS_1M, BASS_2N, BASS_4N, BASS_8N, BASS_8T, BASS_16N, BASS_16T, BASS_32N,
+       BASS_THREE, BASS_THREE_2BAR };
+enum { BASS_W_SINE, BASS_W_TRI, BASS_W_SQUARE, BASS_W_SAWUP, BASS_W_SAWDOWN };
+
+typedef struct {
+    uint8_t osc, count;                   /* count: the fat stack's copies, 1..8 */
+    float spread;                         /* cents, the whole stack */
+    float harm, index, ienv, idec;        /* FM: ratio, index, index added at a note and its decay (ms) */
+    float pamt, pdec, glide, sub;         /* pitch envelope (semitones, ms), glide (ms), the sine sub's level 0..1 */
+    float hp;                             /* high-pass, Hz */
+    uint8_t ftype;
+    float cut, q;                         /* cutoff Hz; Q (dB for low-pass, linear for band-pass: Web Audio's) */
+    float eamt, eatt, edec, esus;         /* filter envelope: Hz, ms, ms, 0..1 */
+    uint8_t lfo;
+    float ldepth;                         /* Hz: the LFO opens the filter from cut to cut + ldepth */
+    uint8_t l[3], h[3], s[3];             /* threecycle: each stage's rate (BASS_2M..BASS_32N), shape, 16ths */
+    float drive, att, rel, gap, level;    /* drive 1..10; amp attack, release ms; the gap before a retrigger ms; dB */
+} bass_sound_t;
+
+typedef struct { uint8_t step, len, note; } bass_note_t;
+
+typedef struct {                          /* an envelope, Tone's way */
+    float v, to, k, k16, t, dur, rate;    /* the value; an approach's target, coefficient (1 & 16 samples), samples in, length */
+    float sus, dec;                       /* the decay after the attack: to sus over dec seconds (dec 0: none) */
+    uint8_t seg;                          /* 0 hold, 1 attack, 2 approach, 3 its straight last 10 % */
+} bass_env_t;
+
+#define BASS_FAT 8
+typedef struct {
+    bass_sound_t p, next;
+    volatile uint8_t pending;
+    float ph[BASS_FAT], mph, sph;         /* oscillator phases (turns): the stack, the FM modulator, the sub */
+    float f, ftarget, ftc;                /* the pitch now, where it goes, its time constant (samples) */
+    float mi, mitarget, mitc;             /* the FM index */
+    float detune[BASS_FAT], fatgain;
+    fx_svf_t hpf, flt;
+    fx_drive_t drv;
+    bass_env_t fenv, amp;
+    float gain;                           /* the level, linear */
+    float three[3];                       /* threecycle: each stage's gain (a 1 ms crossfade) */
+    uint8_t three_k;                      /* the stage playing */
+    float qlin, inv_q;                    /* the filter's Q (linear) and cached 1 / clamp(Q, 0.5, 40) */
+    float tc1ms;
+    float xmul;                           /* an outside LFO's factor on the cutoff (1: none; Breakage LFO page) */
+    /* the sequencer */
+    const bass_note_t *line;
+    volatile uint8_t nline;
+    int32_t last16;                       /* the 16th last played (-1: none yet) */
+    uint32_t off_at, now, last_end;       /* samples: the release of the note playing, the time, its end */
+    uint8_t playing;
+    float pos16;                          /* the clock's place in 16ths since bar 1 (the LFO's) */
+    volatile float shown_cut;             /* live modulated cutoff Hz (for UI visualizers) */
+} bass_t;
+
+extern const float B_PERIOD[10];
+extern const float B_INV_PERIOD[10];
+float b_mtof(float m);
+void env_attack(bass_env_t *e, float att_s, float sus, float dec_s);
+void env_release(bass_env_t *e, float rel_s);
+float env_tick(bass_env_t *e);
+float env_advance(bass_env_t *e, uint32_t n);
+float lfo_shape(int h, float f, float depth);
+void lens(const bass_sound_t *p, int L[3]);
+int stage_at(const bass_sound_t *p, int32_t s16);
+
+void bass_init(bass_t *v);
+void bass_set(bass_t *v, const bass_sound_t *s);
+void bass_line(bass_t *v, const bass_note_t *notes, uint32_t n);
+void bass_clock(bass_t *v, int32_t tick, float frac, float samples_per_tick);
+void bass_note(bass_t *v, int midi, uint32_t samples);
+float bass_tick(bass_t *v);
+void bass_block(bass_t *v, float *out, uint32_t n);
+void bass_live(bass_t *v, const bass_sound_t *s);
+float bass_lfo(const bass_t *v);          /* Hz the LFO adds to the cutoff now (for a scope) */

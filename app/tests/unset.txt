@@ -1,0 +1,42 @@
+# The last key unset, mid-bar, while running: that part silent at once (not at the bar line), on every section:
+# the break, the bass, the SFX (its delay's tail too), the pads
+wait 300
+tap PLAY
+wav unset.wav
+wait 400
+tap EDIT
+wait 100
+expect page 1
+expect breakrest 0
+tapkey w0
+wait 30
+expect breakrest 1
+tap EDIT
+wait 100
+expect page 3
+expect bassrest 0
+tapkey w0
+wait 30
+expect bassrest 1
+tap EDIT
+wait 100
+expect page 6
+tapkey w2
+wait 3000
+expect sfxrest 0
+expect sfxon 1
+tapkey w2
+wait 30
+expect sfxrest 1
+expect sfxon 0
+tap EDIT
+wait 100
+expect page 13
+tapkey w0
+wait 3000
+expect padrest 0
+tapkey w0
+wait 30
+expect padrest 1
+wait 500
+wavstop

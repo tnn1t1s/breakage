@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# Breakage words for a screen reader (fm1-reader): text on screen <TAB> spoken phrase.
+# url: https://charlesvestal.github.io/fm1-base/words/
+BREAKAGE	breakage
+K1 XFADE	knob 1, crossfade
+K2 FIT	knob 2, fit

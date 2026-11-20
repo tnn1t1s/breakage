@@ -1,0 +1,54 @@
+# MIX (EDIT x5 from the main page): the view the parts' meters, its knobs their levels; white keys 1..4 mute and
+# unmute the break, the bass, the SFX, the pads (lit while heard); the patterns stay as they are; ALGO: MIX DELAY,
+# MIX REVERB, MIX MOD (each part's send); the main page says which are muted
+wait 300
+tap PLAY
+wait 600
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 200
+expect page 19
+expect mute 0
+shot m0_mix.png
+tapkey w0
+wait 100
+expect mute 1
+tapkey w1
+wait 100
+expect mute 3
+expect break 0
+expect breakrest 0
+expect bassline 0
+expect bassrest 0
+wait 600
+shot m1_muted.png
+tapkey b0
+wait 100
+expect breakvar 0
+tapkey w0
+wait 100
+expect mute 2
+turn K1 -3
+turn ALGO 1
+wait 200
+expect page 20
+shot m2_delay.png
+turn K4 10
+turn ALGO 1
+wait 200
+expect page 21
+shot m3_reverb.png
+turn ALGO 1
+wait 200
+expect page 22
+turn ALGO 1
+wait 200
+expect page 19
+tap HOME
+wait 300
+expect page 0
+expect mute 2
+shot m4_main.png

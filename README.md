@@ -1,0 +1,46 @@
+# Breakage
+
+Breakage turns the M-VAVE FM-1 into a four-part drum and bass / jungle groovebox synced to internal or USB MIDI clock:
+
+- **BREAK:** 16 classic one-bar breaks on the white keys with 11 per-break slice variations on the black keys, crossfade, varispeed/slice fit, loop length, and nudge.
+- **BASS:** 16 two-bar basslines with variations, dual-oscillator synth, resonant LP/BP filter with live modulation curve, LFO, drive, and sub shaper.
+- **SFX:** 16 synthesized jungle FX patterns with variations, dedicated dub delay, reverb send, and compressor.
+- **PADS:** 16 two-bar dub chord stab patterns with variations, analog chord synth, notch motion, and chord-synced LFO.
+- **MIX / FX / LFO:** 4-channel mixer with live meters and sends to stereo ping-pong delay, 11 reverb modes, chorus/phaser/lofi mod, master compressor/pump/EQ/tape/limiter, and a 3-stage routed LFO.
+- **Performance Keys:** Single tap switches cleanly to a singleton pattern or variation (tap the sole active key to rest); hold multiple keys together to chord/iterate; hold `OCT-` (Shift) + tap to add/remove without resetting.
+
+## Quick Start
+
+### 1. Submodules & Audio Banks
+```sh
+git submodule update --init --recursive
+```
+Third-party sample banks (`app/breaks.h`, `app/hits.h`) are kept out of git. Generate them locally with:
+```sh
+python3 app/make_breaks.py /path/to/breaks
+python3 app/make_hits.py /path/to/hits
+```
+
+### 2. Host Simulator Tests
+```sh
+app/tests/run.sh /tmp/breakage-tests
+```
+
+### 3. Build & Flash Firmware
+- **Local Linux build:** `./build.sh` (requires JieLi toolchain + AC79 SDK)
+- **Remote Hetzner build:** `HETZ_ROLE='*' tools/hetz_build_submit.sh /tmp/breakage-out`
+- **Flash over USB-MIDI:**
+  ```sh
+  uv run --with mido --with python-rtmidi python base/tools/fm1_install.py /tmp/breakage-out/breakage.fwsc --yes
+  ```
+
+### 4. Remote Control & Presets
+```sh
+uv run --with mido --with python-rtmidi python tools/breakage_ctl.py state
+uv run --with mido --with python-rtmidi python tools/breakage_preset.py save my_patch
+uv run --with mido --with python-rtmidi python tools/breakage_preset.py load my_patch
+```
+
+## Licence
+
+Free software under the **MPL-2.0** (see [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md)). Built on [fm1-base](https://github.com/charlesvestal/fm1-base) by Charles Vestal and [felucca-bsp](https://github.com/hugelton/felucca-bsp) by Leo Kuroshita (@kurogedelic), Hugelton Instruments.

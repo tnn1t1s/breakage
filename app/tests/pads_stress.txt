@@ -1,0 +1,61 @@
+# Worst-case Pads rapid-retrigger stress test: all 4 parts active, 210 BPM, Lush reverb, Delay 100%,
+# Pump 80%, 5-note chords (push + rave) with roll + echo variations, cycling sync / deep pad / hollow
+# to sustain 15 simultaneous overlapping pad notes without dropouts or clipping.
+wait 200
+spin K1 42
+tap FX
+wait 50
+turn ALGO 1
+wait 50
+spin K1 32
+spin K2 50
+turn ALGO 3
+wait 50
+spin SELECT -1
+tap HOME
+tap EDIT
+tap EDIT
+tap EDIT
+wait 50
+tapkey w4
+tapkey b9
+tap EDIT
+wait 50
+key w6 down
+key w13 down
+wait 60
+key w6 up
+key w13 up
+key b8 down
+key b3 down
+wait 60
+key b8 up
+key b3 up
+tap EDIT
+wait 50
+turn ALGO 1
+wait 50
+spin K4 40
+tap HOME
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 50
+tap PLAY
+wav storm.wav
+wait 2500
+turn SELECT 1
+wait 2500
+turn SELECT 2
+wait 2500
+spin K3 20
+wait 2000
+turn SELECT 2
+wait 2500
+tap PLAY
+wait 1500
+wavstop
+expect padnotes 15
+expect padtp >0
+expect padavg >0

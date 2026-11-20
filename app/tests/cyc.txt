@@ -1,0 +1,105 @@
+# black keys set and unset: the variations set play a bar each, left to right, round; unset, one drops out; none set: the
+# original. On the BASS pages the bass's, elsewhere the break's
+wait 300
+tap PLAY
+wait 200
+key b0 down
+key b3 down
+wait 60
+key b0 up
+key b3 up
+wait 1500
+expect breakvar 1
+wait 1430
+expect breakvar 4
+wait 1430
+expect breakvar 1
+press OCT-
+key b0 down
+wait 60
+key b0 up
+release OCT-
+wait 1430
+expect breakvar 4
+wait 1430
+expect breakvar 4
+key b3 down
+wait 60
+key b3 up
+wait 1430
+expect breakvar 0
+# all 11 set, then 7 unset
+key b10 down
+key b4 down
+key b0 down
+key b1 down
+key b2 down
+key b3 down
+key b5 down
+key b6 down
+key b7 down
+key b8 down
+key b9 down
+wait 60
+key b10 up
+key b4 up
+key b0 up
+key b1 up
+key b2 up
+key b3 up
+key b5 up
+key b6 up
+key b7 up
+key b8 up
+key b9 up
+wait 1430
+expect breakvar 1
+wait 1430
+expect breakvar 2
+wait 1430
+expect breakvar 3
+wait 1430
+expect breakvar 4
+press OCT-
+key b6 down
+wait 60
+key b6 up
+release OCT-
+wait 1430
+expect breakvar 5
+wait 1430
+expect breakvar 6
+wait 1430
+expect breakvar 8
+wait 1430
+expect breakvar 9
+# single tap b3 without Shift collapses the 10-key set to singleton b3 (var 4)
+tapkey b3
+wait 1430
+expect breakvar 4
+wait 1430
+expect breakvar 4
+# the bass's: its own set, the break's left as it is
+tap EDIT
+wait 100
+tap EDIT
+wait 100
+expect page 3
+key b1 down
+key b2 down
+wait 60
+key b1 up
+key b2 up
+wait 1430
+expect bassvar 0
+wait 1430
+expect bassvar 2
+wait 1430
+expect bassvar 2
+wait 1430
+expect bassvar 3
+wait 1430
+expect bassvar 3
+wait 1430
+expect bassvar 2
+expect breakvar 4

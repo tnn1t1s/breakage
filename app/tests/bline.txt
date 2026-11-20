@@ -1,0 +1,77 @@
+# white keys: single tap switches to singleton (tapping sole active key rests); chord-hold or OCT- Shift + tap
+# builds a multi-key set that alternates a bar each (bass: two bars). Tapping a new key collapses N -> 1.
+wait 300
+tapkey w0
+wait 100
+expect breakrest 1
+tapkey w4
+wait 100
+expect break 4
+expect breakrest 0
+expect bassline 0
+# single tap from singleton w4 -> w5 switches cleanly to w5 (no stickiness)
+tapkey w5
+wait 100
+expect break 5
+tapkey w4
+wait 100
+expect break 4
+tap EDIT
+wait 100
+tap EDIT
+wait 100
+expect page 3
+tapkey w0
+wait 100
+expect bassrest 1
+tapkey w6
+wait 100
+expect bassline 6
+expect bassrest 0
+expect break 4
+tap PLAY
+wait 300
+# OCT- (Shift) + tap adds w9 to {w6} without resetting
+press OCT-
+tapkey w9
+release OCT-
+wait 200
+expect bassline 6
+wait 1500
+expect bassline 6
+wait 1430
+expect bassline 9
+expect break 4
+shot b_view.png
+wait 1430
+expect bassline 9
+wait 1430
+expect bassline 6
+# single tap collapses {w6, w9} to singleton w6, then tapping sole w6 rests immediately
+tapkey w6
+wait 50
+tapkey w6
+wait 100
+expect bassrest 1
+wait 2760
+expect bassrest 1
+expect break 4
+tap HOME
+wait 100
+# chord-hold w4 (already sole active!) + w2 iterates {w2, w4}
+key w4 down
+key w2 down
+wait 60
+key w4 up
+key w2 up
+wait 1500
+expect break 2
+wait 1430
+expect break 4
+# single tap w7 collapses {w2, w4} to singleton w7 (stays on w7)
+tapkey w7
+wait 1430
+expect break 7
+wait 1430
+expect break 7
+shot b_main.png

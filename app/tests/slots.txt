@@ -1,0 +1,78 @@
+# The PRESET slots: PRESET picks one (the slots on the screen); SAVE held a second stores the settings now in it,
+# SAVE loads it (stopped at once; playing at the next two-bar line, its keys a beat ahead); an empty slot loads
+# nothing; SAVE with the slots not on the screen only shows them
+wait 300
+expect slots 0
+expect slot 1
+turn PRESET 2
+wait 200
+expect slot 3
+shot p0_empty.png
+turn K1 6
+wait 100
+expect bpm 174
+press SAVE
+wait 1200
+release SAVE
+wait 100
+expect slots 4
+shot p1_stored.png
+turn K1 -10
+wait 100
+expect bpm 164
+tap SAVE
+wait 200
+expect bpm 174
+expect slotload 0
+# playing: the break changed by its keys, the tempo; the slot loads at the next two-bar line, the break with it
+tap PLAY
+wait 300
+tap EDIT
+wait 100
+tapkey w2
+wait 2500
+expect break 2
+tap HOME
+turn K1 -10
+wait 100
+expect bpm 164
+turn PRESET 1
+turn PRESET -1
+tap SAVE
+wait 100
+expect slotload 3
+shot p2_loading.png
+wait 3500
+expect slotload 0
+expect bpm 174
+expect break 0
+# stored while playing: written at the stop
+turn PRESET 1
+press SAVE
+wait 1200
+release SAVE
+wait 300
+expect slots 4
+tap PLAY
+wait 300
+expect slots 12
+# an empty slot: nothing changes
+turn PRESET 1
+turn K1 -4
+wait 100
+expect bpm 170
+tap SAVE
+wait 200
+expect bpm 170
+expect slotload 0
+# the slots gone from the screen: SAVE shows them, loads nothing
+wait 6500
+turn PRESET -2
+wait 6500
+tap SAVE
+wait 200
+expect bpm 170
+expect slot 3
+shot p3_shown.png
+wait 6500
+shot p4_main.png

@@ -1,0 +1,37 @@
+wait 300
+tapkey b0
+wait 100
+expect breakvar 1
+expect bassvar 0
+tapkey b0
+wait 100
+expect breakvar 0
+tap EDIT
+wait 100
+tapkey b5
+wait 100
+expect breakvar 6
+tap EDIT
+wait 100
+expect page 3
+tapkey b2
+wait 100
+expect bassvar 3
+expect breakvar 6
+wait 100
+tap PLAY
+wait 300
+tap HOME
+wait 100
+tapkey b7
+wait 200
+expect breakvar 6
+wait 1500
+expect breakvar 8
+shot k_main.png
+tap EDIT
+wait 300
+shot k_view.png
+wav kv.wav
+wait 3000
+wavstop

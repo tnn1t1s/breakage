@@ -1,0 +1,34 @@
+# The settings kept: a moment after the transport stops (anything changed), into the flash; the kept one put back in
+# gives the same settings again
+wait 300
+expect presetkept 0
+tap PLAY
+wait 500
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 200
+expect page 13
+turn K1 -10
+turn K4 12
+tapkey w3
+tap EDIT
+wait 200
+expect page 19
+tapkey w1
+turn K3 5
+turn ALGO 2
+turn K4 20
+wait 3000
+expect presetkept 0
+tap PLAY
+wait 4500
+expect presetkept 1
+wait 2000
+expect presetkept 1
+turn K4 -20
+wait 5000
+expect presetkept 2
+expect presetload 1
+expect mute 2
