@@ -9,26 +9,27 @@ Breakage turns the M-VAVE FM-1 into a four-part drum and bass / jungle groovebox
 - **MIX / FX / LFO:** 4-channel mixer with live meters and sends to stereo ping-pong delay, 11 reverb modes, chorus/phaser/lofi mod, master compressor/pump/EQ/tape/limiter, and a 3-stage routed LFO.
 - **Performance Keys & Shortcuts:** Single tap switches cleanly to a singleton pattern or variation (tap the sole active key to rest); hold multiple keys together to chord/iterate; hold `OCT-` (Shift) + tap to add/remove without resetting; hold `SEL` for fine knob steps; `ENV` jumps to the active part's envelope/filter page; `GLO` opens clock/tempo/load/factory/CPU pages; `SAVE` + white keys `1..8` load/store scenes; hold `HOME` for a context-aware controls map.
 
-## Quick Start
+## Quick Start (Agent-First Install)
 
-### 1. Submodules & Break Banks (Zero-Compiler End-User Setup)
+### Prerequisite
+Install any one of the supported agent CLIs (you bring your own CLI/account; Breakage never asks for API keys):
+- **Claude Code** (`claude`)
+- **OpenAI Codex CLI** (`codex`)
+- **Antigravity** (`agy`)
+
+### 1. Run `./install.sh`
 ```sh
-git submodule update --init --recursive
+git clone --recursive https://github.com/tnn1t1s/breakage
+cd breakage
+./install.sh
 ```
-Breakage stores its **16 one-bar breaks** in the FM-1's flash data area (`BRKB` bank, `286 KB` max) so prebuilt `.fwsc` releases need **zero third-party audio compiled in** and uploaded break banks persist across future firmware updates.
+`./install.sh` verifies that `claude`, `codex`, or `agy` is installed, installs Breakage's 3 skills (`breakage-install`, `breakage-breaks`, `breakage-presets`) into your agent's skill folder, and launches the guided setup:
+1. Flashes the prebuilt `breakage.fwsc` onto your FM-1 over USB-MIDI (no C compiler or SDK required).
+2. Writes `work/SAMPLES.md` and asks whether you want to download the 16 free classic breaks from `rhythm-lab.com` (with Skull Snaps in slot 13) for your own personal use, or build from your own break files.
+3. Lets you replace any slot `1..16` with your own WAV/MP3/AIFF/FLAC breaks (with length/bar slicing guidance), post-processes all 16 to 1 bar @ 170 BPM (22,050 Hz IMA ADPCM), and uploads the `.brkb` bank directly into the FM-1's flash data windows (persisting across future firmware updates).
 
-- **Interactive installer (firmware + break bank over USB-MIDI):**
-  ```sh
-  ./install.sh [path/to/breakage.fwsc]
-  ```
-- **Build / customize a break bank directly (Rhythm-Lab free breaks with approval prompt and/or your own WAV/MP3/AIFF/FLAC loops):**
-  ```sh
-  python3 tools/breakage_bank.py setup --push
-  ```
-- **Claude Code Skill:** Install `skill/breakage-breaks/SKILL.md` so Claude Code can help users pick, slice, verify, and upload their own break banks onto their FM-1:
-  ```sh
-  npx degit --force tnn1t1s/breakage/skill/breakage-breaks .claude/skills/breakage-breaks
-  ```
+### Manual / Direct CLI Tools (Optional)
+- **Interactive break-bank setup:** `python3 tools/breakage_bank.py setup --push`
 - **Clean sample-free firmware build (falls back to built-in procedural synth drums until a `.brkb` bank is uploaded):**
   ```sh
   NO_BUILTIN_BREAKS=1 HETZ_ROLE='*' tools/hetz_build_submit.sh /tmp/breakage-release

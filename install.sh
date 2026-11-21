@@ -1,41 +1,109 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Zero-compiler Breakage installer for M-VAVE FM-1:
-#   ./install.sh [path/to/breakage.fwsc]
-# 1. Flashes a prebuilt breakage.fwsc over USB-MIDI (if provided or present in build-out/).
-# 2. Runs the interactive break-bank setup (Rhythm-Lab free breaks with approval prompt and/or
-#    your own local WAV/MP3 breaks) and uploads the 16-break bank directly to FM-1 flash.
+# Breakage Agent-First Installer
+#
+# Prerequisite: Claude Code (`claude`), OpenAI Codex CLI (`codex`), or Antigravity (`agy`).
+# No Breakage API keys required -- uses whichever agent CLI you already have installed.
+#
+# Usage:
+#   ./install.sh [--agent claude|codex|agy] [--local-only] [--no-launch]
 set -eu
 cd "$(dirname "$0")"
 
-run_py() {
-  if command -v uv >/dev/null 2>&1; then
-    uv run -q --with mido --with python-rtmidi python "$@"
-  else
-    python3 "$@"
-  fi
+REPO_DIR="$(pwd)"
+SKILL_SRC="$REPO_DIR/skill"
+PREF_AGENT=""
+LOCAL_ONLY=0
+NO_LAUNCH=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent) PREF_AGENT="${2:-}"; shift 2 ;;
+    --local-only) LOCAL_ONLY=1; shift ;;
+    --no-launch) NO_LAUNCH=1; shift ;;
+    -h|--help)
+      echo "Usage: ./install.sh [--agent claude|codex|agy] [--local-only] [--no-launch]"
+      echo "Prerequisite: claude (Claude Code), codex (OpenAI Codex CLI), or agy (Antigravity)."
+      exit 0
+      ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+HAS_CLAUDE=0; command -v claude >/dev/null 2>&1 && HAS_CLAUDE=1
+HAS_CODEX=0;  command -v codex  >/dev/null 2>&1 && HAS_CODEX=1
+HAS_AGY=0;    command -v agy    >/dev/null 2>&1 && HAS_AGY=1
+
+if [ "$HAS_CLAUDE" -eq 0 ] && [ "$HAS_CODEX" -eq 0 ] && [ "$HAS_AGY" -eq 0 ]; then
+  echo "Breakage requires one supported agent CLI to run the guided install:"
+  echo ""
+  echo "  - Claude Code:  https://docs.anthropic.com/en/docs/claude-code"
+  echo "  - Codex CLI:    https://github.com/openai/codex"
+  echo "  - Antigravity:  https://antigravity.google"
+  echo ""
+  echo "Install any one of (claude, codex, agy) and re-run ./install.sh."
+  exit 1
+fi
+
+install_skills_into() {
+  dst="$1"
+  mkdir -p "$dst"
+  for s in "$SKILL_SRC"/*; do
+    [ -d "$s" ] || continue
+    name="$(basename "$s")"
+    rm -rf "$dst/$name"
+    cp -R "$s" "$dst/$name"
+  done
+  echo "  installed skills -> $dst"
 }
 
-FW="${1:-}"
-if [ -z "$FW" ]; then
-  for cand in build-out/breakage*.fwsc app/build/breakage*.fwsc; do
-    if [ -f "$cand" ]; then FW="$cand"; break; fi
-  done
+echo "== Breakage Skill Installer"
+if [ "$HAS_CLAUDE" -eq 1 ]; then
+  install_skills_into "$REPO_DIR/.claude/skills"
+  [ "$LOCAL_ONLY" -eq 0 ] && install_skills_into "$HOME/.claude/skills"
+fi
+if [ "$HAS_CODEX" -eq 1 ] || [ "$HAS_AGY" -eq 1 ]; then
+  install_skills_into "$REPO_DIR/.agents/skills"
+fi
+if [ "$HAS_CODEX" -eq 1 ] && [ "$LOCAL_ONLY" -eq 0 ]; then
+  install_skills_into "$HOME/.codex/skills"
+fi
+if [ "$HAS_AGY" -eq 1 ] && [ "$LOCAL_ONLY" -eq 0 ]; then
+  install_skills_into "$HOME/.gemini/config/skills"
 fi
 
-if [ -n "$FW" ] && [ -f "$FW" ]; then
-  echo "== Step 1/2: Flash Breakage firmware ($FW)"
-  printf "Flash %s to the connected FM-1 now? [y/N]: " "$FW"
-  read -r yn
-  case "$yn" in
-    y|Y|yes|YES) run_py base/tools/fm1_install.py "$FW" --yes ;;
-    *) echo "Skipping firmware flash." ;;
-  esac
+# Pick which CLI to launch
+AGENT="$PREF_AGENT"
+if [ -n "$AGENT" ]; then
+  command -v "$AGENT" >/dev/null 2>&1 || { echo "Requested agent '$AGENT' not found in PATH." >&2; exit 1; }
 else
-  echo "== Step 1/2: No local .fwsc passed; assuming Breakage is already flashed on your FM-1."
-  echo "   (To flash firmware too, pass: ./install.sh /path/to/breakage.fwsc)"
+  if [ "$HAS_CLAUDE" -eq 1 ]; then AGENT="claude"
+  elif [ "$HAS_CODEX" -eq 1 ]; then AGENT="codex"
+  else AGENT="agy"
+  fi
 fi
+
+PROMPT="Use the breakage-install skill to set up Breakage firmware and a 16-break bank on my M-VAVE FM-1."
 
 echo ""
-echo "== Step 2/2: Build and upload your 16-break bank"
-run_py tools/breakage_bank.py setup --push
+echo "Installed Breakage skills (breakage-install, breakage-breaks, breakage-presets)."
+echo "Detected agent CLI: $AGENT"
+echo ""
+
+if [ "$NO_LAUNCH" -eq 1 ]; then
+  echo "Next step, run:"
+  echo "  $AGENT \"$PROMPT\""
+  exit 0
+fi
+
+printf "Launch %s now to run the guided Breakage FM-1 install? [Y/n]: " "$AGENT"
+read -r yn || yn="n"
+case "$yn" in
+  n|N|no|NO)
+    echo "Whenever you are ready, run:"
+    echo "  $AGENT \"$PROMPT\""
+    ;;
+  *)
+    exec "$AGENT" "$PROMPT"
+    ;;
+esac

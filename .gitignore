@@ -7,3 +7,5 @@ breaks.h
 hits.h
 app/web/
 build-out/
+.claude/skills/
+.agents/skills/
