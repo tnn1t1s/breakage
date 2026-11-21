@@ -60,13 +60,13 @@ RHYTHMLAB_CATALOG = [
     {"slot": 1,  "name": "amen brother",  "artist": "The Winstons", "title": "Amen, Brother (ver.1)",
      "url": "https://rhythm-lab.com/sstorage/53/2015/03/Winstons - Amen, Brother (ver.1).wav", "bars": 4, "bar": 1},
     {"slot": 2,  "name": "funky drummer", "artist": "James Brown", "title": "Funky Drummer (ver.1)",
-     "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Funky Drummer (ver.1).wav", "bars": 4, "bar": 1},
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Funky Drummer (ver.1).wav", "bars": 8, "bar": 1},
     {"slot": 3,  "name": "think",         "artist": "Lyn Collins", "title": "Think (part1)",
-     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Lyn Collins - Think (part1).wav", "bars": 2, "bar": 1},
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Lyn Collins - Think (part1).wav", "bars": 7, "bar": 1},
     {"slot": 4,  "name": "apache",        "artist": "Incredible Bongo Band", "title": "Apache (part1)",
      "url": "https://rhythm-lab.com/sstorage/53/2015/03/Michael Viner's Incredible Bongo Band - Apache (part1).wav", "bars": 4, "bar": 1},
     {"slot": 5,  "name": "hot pants",     "artist": "Bobby Byrd", "title": "Hot Pants (Bonus Beats)",
-     "url": "https://rhythm-lab.com/sstorage/53/2019/12/Bobby Byrd - Hot Pants (Bonus Beats).wav", "bars": 4, "bar": 1},
+     "url": "https://rhythm-lab.com/sstorage/53/2019/12/Bobby Byrd - Hot Pants (Bonus Beats).wav", "bars": 2, "bar": 1},
     {"slot": 6,  "name": "cold sweat",    "artist": "James Brown", "title": "Cold Sweat (ver.1)",
      "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Cold Sweat (ver.1).wav", "bars": 4, "bar": 1},
     {"slot": 7,  "name": "give it up",    "artist": "James Brown", "title": "Give It Up, Or Turn It Loose",
@@ -327,17 +327,13 @@ def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
     file_crc = zlib.crc32(blob) & 0xFFFFFFFF
 
     sys.path.insert(0, str(ROOT / "base" / "tools"))
+    sys.path.insert(0, str(HERE))
     import mido
     import fm1_install as I
     import fm1_backup as B
+    from fm1_wire import port as find_port
 
-    if port_name:
-        port = port_name
-    else:
-        found = B.find(B.Kind(identity="FM-1_", name="Breakage"))
-        if not found:
-            sys.exit("no FM-1 found on USB-MIDI (connect Breakage over USB)")
-        port = found[0]
+    port = port_name or find_port(required=True)
 
     print(f"uploading {bank_path.name} ({len(blob)} bytes, 16 breaks) to {port}...")
     start_frame = B.frame(BRKB_CMD, struct.pack("<III", int.from_bytes(BRKB_MAGIC, "little"), len(blob), file_crc))
