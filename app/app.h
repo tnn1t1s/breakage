@@ -15,6 +15,8 @@
 void app_tick(void);
 #define APP_SYSEX                        /* app_sysex: the Mac's commands (tools/breakage_ctl.py, shared/wire.c) */
 int app_sysex(const uint8_t *p, uint32_t n);
+#define APP_USB_CMD                      /* app_usb_cmd: break-bank upload over USB-MIDI (tools/breakage_bank.py) */
+void app_usb_cmd(const uint8_t *d, uint32_t n);
 
 enum { OBJ_PANEL, OBJ_BLE, OBJ_STATE, OBJ_SLOT0, OBJ_NOBJ = OBJ_SLOT0 + 8 };   /* platform calibration/BLE records,
                                                     * saved settings (app.c pre_keep), and 8 PRESET slots (slot_*) */

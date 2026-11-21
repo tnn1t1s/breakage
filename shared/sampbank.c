@@ -56,7 +56,9 @@ static uint32_t sb_decode_raw(const uint8_t *data, uint32_t n, float rate, uint8
     }
     return o;
 }
+#ifdef BANK_RATE
 static uint32_t sb_decode(uint32_t k, uint8_t *d, uint32_t max, float out_rate)
 {
     return sb_decode_raw(BANK_DATA[k], BANK_LEN[k], (float)BANK_RATE, d, max, out_rate);
 }
+#endif

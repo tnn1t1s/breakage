@@ -6,12 +6,19 @@ cd "$(dirname "$0")/.."
 OUT="${1:-build-out}"
 BASE_COMMIT=$(git submodule status base | awk '{sub(/^[-+ ]/, "", $1); print $1}')
 XD=$(mktemp -d)
+EXCLUDES=""
+if [ "${NO_BUILTIN_BREAKS:-0}" = "1" ]; then
+  EXCLUDES="--exclude=app/breaks.h"
+fi
+# shellcheck disable=SC2086
 COPYFILE_DISABLE=1 tar czf "$XD/bundle.tgz" \
   --exclude='app/build' \
   --exclude='app/web' \
+  --exclude='app/hits.h' \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
   --exclude='.DS_Store' \
+  $EXCLUDES \
   app shared tools build.sh
 BUNDLE_SHA=$(shasum -a 256 "$XD/bundle.tgz" | cut -d' ' -f1)
 TS_IP=$(tailscale ip -4 2>/dev/null || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4)

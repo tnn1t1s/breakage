@@ -11,15 +11,28 @@ Breakage turns the M-VAVE FM-1 into a four-part drum and bass / jungle groovebox
 
 ## Quick Start
 
-### 1. Submodules & Audio Banks
+### 1. Submodules & Break Banks (Zero-Compiler End-User Setup)
 ```sh
 git submodule update --init --recursive
 ```
-Third-party sample banks (`app/breaks.h`, `app/hits.h`) are kept out of git. Generate them locally with:
-```sh
-python3 app/make_breaks.py /path/to/breaks
-python3 app/make_hits.py /path/to/hits
-```
+Breakage stores its **16 one-bar breaks** in the FM-1's flash data area (`BRKB` bank, `286 KB` max) so prebuilt `.fwsc` releases need **zero third-party audio compiled in** and uploaded break banks persist across future firmware updates.
+
+- **Interactive installer (firmware + break bank over USB-MIDI):**
+  ```sh
+  ./install.sh [path/to/breakage.fwsc]
+  ```
+- **Build / customize a break bank directly (Rhythm-Lab free breaks with approval prompt and/or your own WAV/MP3/AIFF/FLAC loops):**
+  ```sh
+  python3 tools/breakage_bank.py setup --push
+  ```
+- **Claude Code Skill:** Install `skill/breakage-breaks/SKILL.md` so Claude Code can help users pick, slice, verify, and upload their own break banks onto their FM-1:
+  ```sh
+  npx degit --force tnn1t1s/breakage/skill/breakage-breaks .claude/skills/breakage-breaks
+  ```
+- **Clean sample-free firmware build (falls back to built-in procedural synth drums until a `.brkb` bank is uploaded):**
+  ```sh
+  NO_BUILTIN_BREAKS=1 HETZ_ROLE='*' tools/hetz_build_submit.sh /tmp/breakage-release
+  ```
 
 ### 2. Host Simulator Tests
 ```sh

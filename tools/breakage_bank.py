@@ -1,0 +1,553 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Breakage break-bank builder and USB-MIDI flash uploader (.brkb).
+
+Builds a 16-break 4-bit IMA ADPCM bank (22,050 Hz mono, 1 bar @ 170 BPM = 31,129 samples per break)
+from Rhythm-Lab's free breakbeats archive and/or any user-supplied WAV/MP3/AIFF/FLAC files, and uploads
+it directly into the FM-1's flash data windows over USB-MIDI with zero C compiler or SDK needed.
+
+Subcommands:
+  breakage_bank.py setup [--out bank.brkb] [--cache DIR] [--push]
+      Interactive setup: writes SAMPLES.md, asks permission before downloading free breaks from
+      rhythm-lab.com, lets you replace any slot 1..16 with your own breaks, post-processes all 16,
+      and optionally pushes to the FM-1.
+
+  breakage_bank.py build SOURCE [-o bank.brkb] [--header app/breaks.h]
+      Build a .brkb bank non-interactively from a JSON manifest or a directory of up to 16 audio files.
+
+  breakage_bank.py push BANK.brkb [--port NAME]
+      Upload a .brkb break bank to an FM-1 running Breakage over USB-MIDI (cmd 0x48).
+
+  breakage_bank.py inspect BANK.brkb
+      Verify CRCs and list the 16 slots inside a .brkb file.
+
+  breakage_bank.py manifest [-o breaks_manifest.json] [--doc SAMPLES.md]
+      Write the default 16-slot Rhythm-Lab manifest JSON and SAMPLES.md doc for editing or agent use.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+import wave
+import zlib
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+BRKB_MAGIC = b"BRKB"
+BRKB_VER = 1
+BRKB_CMD = 0x48
+BRKB_OK_ADDR = 0xC0000000
+BRKB_FAIL_ADDR = 0xCF000000
+BRKB_RATE = 22050
+BRKB_TARGET_SAMPLES = 31129   # 1 bar @ 170.0 BPM, 22,050 Hz (<= BK_MAX 31,232)
+BRKB_MAX_SAMPLES = 31232
+BRKB_MAX_DATA = 42 * 4096 + 8 * 4096 + 23 * 3840   # 293,120 bytes
+
+# 16 classic breaks from rhythm-lab.com/breakbeats/ (free individual WAV downloads; slot 13 = Skull Snaps)
+RHYTHMLAB_CATALOG = [
+    {"slot": 1,  "name": "amen brother",  "artist": "The Winstons", "title": "Amen, Brother (ver.1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Winstons - Amen, Brother (ver.1).wav", "bars": 4, "bar": 1},
+    {"slot": 2,  "name": "funky drummer", "artist": "James Brown", "title": "Funky Drummer (ver.1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Funky Drummer (ver.1).wav", "bars": 4, "bar": 1},
+    {"slot": 3,  "name": "think",         "artist": "Lyn Collins", "title": "Think (part1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Lyn Collins - Think (part1).wav", "bars": 2, "bar": 1},
+    {"slot": 4,  "name": "apache",        "artist": "Incredible Bongo Band", "title": "Apache (part1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Michael Viner's Incredible Bongo Band - Apache (part1).wav", "bars": 4, "bar": 1},
+    {"slot": 5,  "name": "hot pants",     "artist": "Bobby Byrd", "title": "Hot Pants (Bonus Beats)",
+     "url": "https://rhythm-lab.com/sstorage/53/2019/12/Bobby Byrd - Hot Pants (Bonus Beats).wav", "bars": 4, "bar": 1},
+    {"slot": 6,  "name": "cold sweat",    "artist": "James Brown", "title": "Cold Sweat (ver.1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Cold Sweat (ver.1).wav", "bars": 4, "bar": 1},
+    {"slot": 7,  "name": "give it up",    "artist": "James Brown", "title": "Give It Up, Or Turn It Loose",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Give It Up, Or Turn It Loose.wav", "bars": 4, "bar": 1},
+    {"slot": 8,  "name": "assembly line", "artist": "Commodores", "title": "Assembly Line (part1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Commodores - Assembly Line (part1).wav", "bars": 4, "bar": 1},
+    {"slot": 9,  "name": "sesame street", "artist": "Blowfly", "title": "Sesame Street Theme (ver.1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2025/07/Blowfly - Sesame Street Theme (ver.1).wav", "bars": 4, "bar": 1},
+    {"slot": 10, "name": "soul pride",    "artist": "James Brown", "title": "Soul Pride (part1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/James Brown - Soul Pride (part1).wav", "bars": 4, "bar": 1},
+    {"slot": 11, "name": "kool is back",  "artist": "Funk Inc.", "title": "Kool Is Back",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Funk Inc. - Kool Is Back.wav", "bars": 4, "bar": 1},
+    {"slot": 12, "name": "worm",          "artist": "Jimmy McGriff", "title": "The Worm",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Jimmy MC - Griff The Worm.wav", "bars": 4, "bar": 1},
+    {"slot": 13, "name": "skull snaps",   "artist": "Skull Snaps", "title": "It's A New Day (ver.1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Skull Snaps - Its A New Day (ver.1).wav", "bars": 2, "bar": 1},
+    {"slot": 14, "name": "sneakin",       "artist": "Tom Scott & The L.A. Express", "title": "Sneakin' In The Back",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Tom Scott & The L.A. Express - Sneakin' In The Back.wav", "bars": 4, "bar": 1},
+    {"slot": 15, "name": "billy joe",     "artist": "Lou Donaldson", "title": "Ode To Billy Joe",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Lou Donaldson - Ode To Billy Joe.wav", "bars": 4, "bar": 1},
+    {"slot": 16, "name": "scorpio",       "artist": "Dennis Coffey", "title": "Scorpio (part1)",
+     "url": "https://rhythm-lab.com/sstorage/53/2015/03/Dennis Coffey - Scorpio (part1).wav", "bars": 4, "bar": 1},
+]
+
+# IMA ADPCM tables (identical to shared/sampbank.c and tools/make_bank.py)
+STEP = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+    107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428,
+    4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350,
+    22385, 24623, 27086, 29794, 32767,
+]
+IDX = [-1, -1, -1, -1, 2, 4, 6, 8]
+
+
+def encode_adpcm(samples: list[int]) -> bytes:
+    pred, idx, nib = 0, 0, []
+    for s in samples:
+        step, diff, code = STEP[idx], s - pred, 0
+        if diff < 0:
+            code, diff = 8, -diff
+        d = step >> 3
+        if diff >= step:
+            code |= 4; diff -= step; d += step
+        if diff >= step >> 1:
+            code |= 2; diff -= step >> 1; d += step >> 1
+        if diff >= step >> 2:
+            code |= 1; d += step >> 2
+        pred = max(-32768, min(32767, pred - d if code & 8 else pred + d))
+        idx = max(0, min(88, idx + IDX[code & 7]))
+        nib.append(code)
+    if len(nib) % 2:
+        nib.append(0)
+    return bytes(nib[i] | (nib[i + 1] << 4) for i in range(0, len(nib), 2))
+
+
+def decode_audio_mono_pcm(path: pathlib.Path, work_rate: int = 44100) -> tuple[list[float], int]:
+    """Decode any WAV/MP3/AIFF/FLAC/M4A to mono float samples [-1, 1] at work_rate."""
+    if path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path), "rb") as w:
+                ch, sw, sr, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+                if sw == 2:
+                    raw = w.readframes(n)
+                    ints = struct.unpack(f"<{n * ch}h", raw)
+                    if ch == 1:
+                        return [x / 32768.0 for x in ints], sr
+                    return [sum(ints[i + c] for c in range(ch)) / (ch * 32768.0) for i in range(0, len(ints), ch)], sr
+        except wave.Error:
+            pass
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = pathlib.Path(tmp) / "dec.wav"
+        if shutil.which("afconvert"):
+            subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{work_rate}", "-c", "1", str(path), str(wav)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif shutil.which("ffmpeg"):
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", str(work_rate),
+                            "-sample_fmt", "s16", str(wav)], check=True)
+        else:
+            raise RuntimeError(f"cannot decode {path.name}: need macOS afconvert or ffmpeg (or 16-bit PCM WAV)")
+        with wave.open(str(wav), "rb") as w:
+            raw = w.readframes(w.getnframes())
+            n = w.getnframes()
+            sr = w.getframerate()
+            ints = struct.unpack(f"<{n}h", raw)
+            return [x / 32768.0 for x in ints], sr
+
+
+def infer_bars(dur_s: float) -> int:
+    """Infer power-of-2 bar count (1, 2, 4, 8) assuming classic break tempo 90..185 BPM (1 bar = 1.30..2.67 s)."""
+    best_b, best_err = 1, 1e9
+    for b in (1, 2, 4, 8):
+        bar_s = dur_s / b
+        # Classic breakbars cluster around 1.41s (170 BPM) to 2.40s (100 BPM); sweet spot ~1.85s (130 BPM)
+        if 1.15 <= bar_s <= 2.90:
+            err = abs(math.log(bar_s / 1.85))
+            if err < best_err:
+                best_b, best_err = b, err
+    if best_err < 1e8:
+        return best_b
+    return max(1, min(8, int(round(dur_s / 1.85))))
+
+
+def process_break(path: pathlib.Path, bars: int | None = None, bar: int = 1,
+                  start_s: float | None = None, dur_s: float | None = None,
+                  target_samples: int = BRKB_TARGET_SAMPLES) -> tuple[list[int], dict]:
+    """Extract 1 clean bar, normalize to -1 dBFS, de-click edges, and resample to target_samples @ 22,050 Hz."""
+    pcm, sr = decode_audio_mono_pcm(path)
+    total_s = len(pcm) / sr
+    if start_s is not None and dur_s is not None:
+        i0 = max(0, int(round(start_s * sr)))
+        i1 = min(len(pcm), int(round((start_s + dur_s) * sr)))
+        used_bars = 1
+    else:
+        used_bars = bars if bars and bars >= 1 else infer_bars(total_s)
+        bar_idx = max(0, min(used_bars - 1, (bar or 1) - 1))
+        bar_len = len(pcm) / used_bars
+        i0 = int(round(bar_idx * bar_len))
+        i1 = int(round((bar_idx + 1) * bar_len))
+    seg = pcm[i0:i1]
+    if len(seg) < 64:
+        raise ValueError(f"{path}: extracted segment too short ({len(seg)} samples)")
+
+    # Peak normalize to -1.0 dBFS (~0.891)
+    pk = max(abs(x) for x in seg) or 1.0
+    gain = 0.891 / pk
+    seg = [x * gain for x in seg]
+
+    # Linear varispeed resample to exact target_samples (1 bar @ 170 BPM, 22,050 Hz)
+    n_in = len(seg)
+    scale = n_in / target_samples
+    out_f = []
+    for i in range(target_samples):
+        pos = i * scale
+        j = int(pos)
+        frac = pos - j
+        s0 = seg[j if j < n_in else n_in - 1]
+        s1 = seg[j + 1 if j + 1 < n_in else n_in - 1]
+        out_f.append(s0 + (s1 - s0) * frac)
+
+    # Gentle 1.5 ms edge fade (33 samples @ 22,050 Hz) so loop wraps click-free
+    fade = min(33, target_samples // 16)
+    for i in range(fade):
+        g = i / fade
+        out_f[i] *= g
+        out_f[target_samples - 1 - i] *= g
+
+    out_i16 = [max(-32768, min(32767, int(round(x * 32767.0)))) for x in out_f]
+    src_bpm = 240.0 / ((i1 - i0) / sr)
+    return out_i16, {"src_dur_s": round(total_s, 3), "bars": used_bars, "bar": bar, "src_bpm": round(src_bpm, 1)}
+
+
+def pack_brkb(slots: list[tuple[str, list[int]]]) -> bytes:
+    """Pack 16 (name, pcm_i16) slots into a validated BRKB binary matching app/app.c."""
+    if len(slots) != 16:
+        raise ValueError(f"BRKB requires exactly 16 breaks (got {len(slots)})")
+    payload = bytearray()
+    descs = bytearray()
+    for name, pcm in slots:
+        ns = min(len(pcm), BRKB_MAX_SAMPLES)
+        adp = encode_adpcm(pcm[:ns])
+        off = len(payload)
+        payload.extend(adp)
+        nm = name.strip().lower()[:15].encode("ascii", "replace").ljust(16, b"\x00")
+        descs.extend(struct.pack("<III16s", off, ns, len(adp), nm))
+    if len(payload) > BRKB_MAX_DATA:
+        raise ValueError(f"bank payload {len(payload)} B exceeds FM-1 flash window {BRKB_MAX_DATA} B")
+    data_crc = zlib.crc32(payload) & 0xFFFFFFFF
+    hdr_zero = struct.pack("<4sIIIIII", BRKB_MAGIC, BRKB_VER, 16, BRKB_RATE, len(payload), data_crc, 0) + bytes(descs)
+    hdr_crc = zlib.crc32(hdr_zero) & 0xFFFFFFFF
+    hdr = struct.pack("<4sIIIIII", BRKB_MAGIC, BRKB_VER, 16, BRKB_RATE, len(payload), data_crc, hdr_crc) + bytes(descs)
+    return hdr + bytes(payload)
+
+
+def inspect_brkb(blob: bytes) -> dict:
+    hdr_sz = 28 + 16 * 28
+    if len(blob) < hdr_sz:
+        raise ValueError("file too short for BRKB header")
+    magic, ver, count, rate, data_bytes, data_crc, hdr_crc = struct.unpack_from("<4sIIIIII", blob, 0)
+    if magic != BRKB_MAGIC or ver != BRKB_VER or count != 16:
+        raise ValueError(f"invalid BRKB header: magic={magic!r} ver={ver} count={count}")
+    zeroed = blob[:24] + b"\x00\x00\x00\x00" + blob[28:hdr_sz]
+    if (zlib.crc32(zeroed) & 0xFFFFFFFF) != hdr_crc:
+        raise ValueError("BRKB header CRC mismatch")
+    payload = blob[hdr_sz:]
+    if len(payload) != data_bytes:
+        raise ValueError(f"BRKB payload length {len(payload)} != header {data_bytes}")
+    if (zlib.crc32(payload) & 0xFFFFFFFF) != data_crc:
+        raise ValueError("BRKB payload CRC mismatch")
+    slots = []
+    for k in range(16):
+        off, ns, nb, nm = struct.unpack_from("<III16s", blob, 28 + k * 28)
+        slots.append({"slot": k + 1, "name": nm.split(b"\x00", 1)[0].decode("ascii", "replace"),
+                      "nsamples": ns, "nbytes": nb, "off": off})
+    return {"rate": rate, "data_bytes": data_bytes, "total_bytes": len(blob), "slots": slots}
+
+
+def write_breaks_header(out_h: pathlib.Path, slots: list[tuple[str, list[int]]]):
+    lines = ["/* generated by tools/breakage_bank.py (not in git) */",
+             f"#define BANK_N {len(slots)}u", f"#define BANK_RATE {BRKB_RATE}u"]
+    datas = [encode_adpcm(pcm[:BRKB_MAX_SAMPLES]) for _, pcm in slots]
+    lines.append("static const char *const BANK_NAME[BANK_N] = {" + ", ".join(f'"{n[:15]}"' for n, _ in slots) + "};")
+    lines.append("static const uint32_t BANK_LEN[BANK_N] = {" + ", ".join(str(min(len(p), BRKB_MAX_SAMPLES)) for _, p in slots) + "};")
+    for i, d in enumerate(datas):
+        lines.append(f"static const uint8_t BANK_{i}[{len(d)}] = {{")
+        lines += ["    " + ",".join(map(str, d[j:j + 32])) + "," for j in range(0, len(d), 32)]
+        lines.append("};")
+    lines.append("static const uint8_t *const BANK_DATA[BANK_N] = {" + ", ".join(f"BANK_{i}" for i in range(len(slots))) + "};")
+    out_h.write_text("\n".join(lines) + "\n")
+
+
+def write_samples_doc(doc_path: pathlib.Path, entries: list[dict]):
+    lines = [
+        "# Breakage Break Bank Manifest",
+        "",
+        "Breakage holds **16 one-bar breaks** (white keys `1..16`), each post-processed to **1 bar @ 170 BPM, 22,050 Hz mono** (`31,129` samples, ~15.5 KB in 4-bit IMA ADPCM).",
+        "",
+        "## Replacing Slots With Your Own Breaks (Length Guidance)",
+        "- **Best input:** Cleanly trimmed **1-bar, 2-bar, or 4-bar** drum loops (WAV, MP3, AIFF, FLAC) starting right on Beat 1.",
+        "- **Auto-trim:** Multi-bar loops are automatically split into equal bars (`bars` = 1, 2, 4, or 8; pick which bar with `bar`), normalized to -1 dBFS, and varispeed-resampled to 1 bar @ 170 BPM so all 16 slices align with Breakage's chop variations.",
+        "- **Exact custom slice:** You can also set `start_s` and `dur_s` (seconds) in the JSON manifest to extract any exact 1-bar section from a longer file.",
+        "",
+        "## Configured 16 Slots",
+        "",
+        "| Key | Name | Source | Bars | Bar |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for e in entries:
+        src = e.get("file") or e.get("url") or "-"
+        label = f"{e.get('artist', '')} - {e.get('title', '')}".strip(" -") or pathlib.Path(src).name
+        lines.append(f"| {e['slot']} | `{e['name']}` | {label} (`{src}`) | {e.get('bars', 'auto')} | {e.get('bar', 1)} |")
+    lines += [
+        "",
+        "## Notice & Attribution",
+        "The optional Rhythm-Lab list links to individual free WAV breaks curated at https://rhythm-lab.com/breakbeats/.",
+        "Classic breakbeats come from commercial recordings; confirm you are using them strictly for your own personal use (and consider supporting Rhythm-Lab's curation work).",
+    ]
+    doc_path.write_text("\n".join(lines) + "\n")
+
+
+def download_url(url: str, dst: pathlib.Path):
+    if dst.exists() and dst.stat().st_size > 1024:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    # Encode spaces and special chars in URL path safely
+    p = urllib.parse.urlsplit(url)
+    safe_url = urllib.parse.urlunsplit((p.scheme, p.netloc, urllib.parse.quote(p.path, safe="/"), p.query, p.fragment))
+    req = urllib.request.Request(safe_url, headers={"User-Agent": "Breakage-BankBuilder/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read()
+    dst.write_bytes(data)
+
+
+def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
+    """Upload a .brkb file to an FM-1 running Breakage over USB-MIDI using fm1-base's ota_read framing."""
+    blob = bank_path.read_bytes()
+    info = inspect_brkb(blob)
+    file_crc = zlib.crc32(blob) & 0xFFFFFFFF
+
+    sys.path.insert(0, str(ROOT / "base" / "tools"))
+    import mido
+    import fm1_install as I
+    import fm1_backup as B
+
+    if port_name:
+        port = port_name
+    else:
+        found = B.find(B.Kind(identity="FM-1_", name="Breakage"))
+        if not found:
+            sys.exit("no FM-1 found on USB-MIDI (connect Breakage over USB)")
+        port = found[0]
+
+    print(f"uploading {bank_path.name} ({len(blob)} bytes, 16 breaks) to {port}...")
+    start_frame = B.frame(BRKB_CMD, struct.pack("<III", int.from_bytes(BRKB_MAGIC, "little"), len(blob), file_crc))
+    with mido.open_input(port) as inp, mido.open_output(port) as out:
+        time.sleep(0.05)
+        while inp.poll():
+            pass
+        out.send(mido.Message("sysex", data=list(start_frame[1:-1])))
+        t_last = time.time()
+        last_pct = -1
+        while time.time() - t_last < 25.0:
+            m = inp.poll()
+            if m is None:
+                time.sleep(0.001)
+                continue
+            if m.type != "sysex":
+                continue
+            pkt = bytes([0xF0]) + bytes(m.data) + bytes([0xF7])
+            req = I.parse_request(pkt)
+            if not req:
+                continue
+            flags, addr, n = req
+            t_last = time.time()
+            if addr == BRKB_OK_ADDR:
+                resp = I.response(addr, b"\x00" * n, flags)
+                out.send(mido.Message("sysex", data=list(resp[1:-1])))
+                print("\rdone: Breakage break bank uploaded and active!        ")
+                for s in info["slots"]:
+                    print(f"  {s['slot']:2d}. {s['name']:15s} ({s['nsamples']} samples, {s['nbytes']} B)")
+                return
+            if (addr & 0xFF000000) == BRKB_FAIL_ADDR:
+                code = addr & 0xFF
+                resp = I.response(addr, b"\x00" * n, flags)
+                out.send(mido.Message("sysex", data=list(resp[1:-1])))
+                sys.exit(f"\nFM-1 rejected break bank (error code {code})")
+            chunk = blob[addr:addr + n]
+            if len(chunk) < n:
+                chunk += b"\x00" * (n - len(chunk))
+            resp = I.response(addr, chunk, flags)
+            out.send(mido.Message("sysex", data=list(resp[1:-1])))
+            pct = min(100, int((addr + n) * 100 / len(blob)))
+            if pct != last_pct:
+                print(f"\ruploading {pct:3d}% ({addr + n}/{len(blob)} B)", end="", flush=True)
+                last_pct = pct
+    sys.exit("\ntimeout waiting for FM-1 (is Breakage with flash-bank support running?)")
+
+
+def build_from_entries(entries: list[dict], cache_dir: pathlib.Path, out_path: pathlib.Path,
+                       header_path: pathlib.Path | None = None, allow_download: bool = False):
+    slots: list[tuple[str, list[int]]] = []
+    for e in entries:
+        name = e["name"]
+        if e.get("file"):
+            src = pathlib.Path(e["file"]).expanduser()
+            if not src.exists():
+                sys.exit(f"slot {e['slot']} ({name}): file not found: {src}")
+        elif e.get("url"):
+            if not allow_download:
+                sys.exit(f"slot {e['slot']} ({name}): URL requires --allow-download after user approval")
+            fname = f"{e['slot']:02d}_{name.replace(' ', '_')}.wav"
+            src = cache_dir / fname
+            print(f"  [{e['slot']:2d}/16] fetching {name} ({e.get('artist', '')})...")
+            download_url(e["url"], src)
+            time.sleep(0.15)
+        else:
+            sys.exit(f"slot {e['slot']} ({name}): missing 'file' or 'url'")
+        pcm, meta = process_break(src, bars=e.get("bars"), bar=e.get("bar", 1),
+                                  start_s=e.get("start_s"), dur_s=e.get("dur_s"))
+        print(f"  [{e['slot']:2d}/16] {name:15s} <- {src.name} ({meta['src_dur_s']}s, {meta['bars']} bar(s) ~{meta['src_bpm']} BPM -> 1 bar @ 170 BPM)")
+        slots.append((name, pcm))
+    blob = pack_brkb(slots)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(blob)
+    print(f"wrote {out_path} ({len(blob)} bytes, {len(blob) // 1024} KB / 286 KB max)")
+    if header_path:
+        write_breaks_header(header_path, slots)
+        print(f"wrote {header_path}")
+
+
+def cmd_setup(args):
+    cache_dir = pathlib.Path(args.cache).expanduser()
+    out_path = pathlib.Path(args.out).expanduser()
+    doc_path = pathlib.Path(args.doc).expanduser()
+    entries = [dict(e) for e in RHYTHMLAB_CATALOG]
+
+    write_samples_doc(doc_path, entries)
+    print(f"\nWrote break catalog and length guide to: {doc_path}\n")
+    print("Breakage 16-Slot Default Break List (from https://rhythm-lab.com/breakbeats/):")
+    for e in entries:
+        print(f"  {e['slot']:2d}. {e['name']:15s}  ({e['artist']} - {e['title']})")
+    print()
+    print("Length guidance for your own breaks:")
+    print("  Use cleanly trimmed 1-bar, 2-bar, or 4-bar loops (WAV/MP3/AIFF/FLAC) starting on Beat 1.")
+    print("  Breakage automatically extracts 1 bar, normalizes to -1 dBFS, and resamples to 170 BPM.")
+    print()
+
+    ans = input("Would you like to download these free breaks from rhythm-lab.com for your own personal use? [y/N]: ").strip().lower()
+    use_rl = ans in ("y", "yes")
+    if not use_rl:
+        folder = input("Enter a folder containing your own break files (up to 16 WAV/MP3 files): ").strip()
+        if not folder:
+            sys.exit("cancelled: no breaks selected")
+        d = pathlib.Path(folder).expanduser()
+        files = sorted(p for p in d.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".aiff", ".aif", ".flac", ".m4a"))
+        if not files:
+            sys.exit(f"no audio files found in {d}")
+        entries = []
+        for i in range(16):
+            f = files[i % len(files)]
+            entries.append({"slot": i + 1, "name": f.stem.replace("_", " ").replace("-", " ")[:15], "file": str(f)})
+    else:
+        print("\nOptional: replace any slot(s) with your own break file (press Enter when done).")
+        while True:
+            pick = input("Slot number to replace (1-16, or Enter to continue): ").strip()
+            if not pick:
+                break
+            try:
+                idx = int(pick) - 1
+                assert 0 <= idx < 16
+            except (ValueError, AssertionError):
+                print("  enter a number from 1 to 16")
+                continue
+            fp = input(f"  Path to audio file for slot {idx + 1}: ").strip().strip("'\"")
+            if not fp:
+                continue
+            p = pathlib.Path(fp).expanduser()
+            if not p.exists():
+                print(f"  file not found: {p}")
+                continue
+            nm = input(f"  Display name [{p.stem[:15]}]: ").strip() or p.stem[:15]
+            bs = input("  Total bars in file (1, 2, 4, 8, or Enter for auto): ").strip()
+            bi = input("  Which bar to extract [1]: ").strip()
+            entries[idx] = {
+                "slot": idx + 1,
+                "name": nm[:15],
+                "file": str(p),
+                "bars": int(bs) if bs.isdigit() else None,
+                "bar": int(bi) if bi.isdigit() else 1,
+            }
+            print(f"  slot {idx + 1} updated -> {nm} ({p.name})")
+
+    write_samples_doc(doc_path, entries)
+    print("\nProcessing 16 breaks...")
+    build_from_entries(entries, cache_dir, out_path,
+                       header_path=pathlib.Path(args.header) if args.header else None,
+                       allow_download=use_rl)
+    if args.push:
+        push_brkb(out_path, port_name=args.port)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_setup = sub.add_parser("setup", help="interactive break-bank builder + optional USB upload")
+    p_setup.add_argument("-o", "--out", default="work/breakage.brkb", help="output .brkb path")
+    p_setup.add_argument("--cache", default="work/breaks_cache", help="local download cache folder")
+    p_setup.add_argument("--doc", default="work/SAMPLES.md", help="manifest doc path shown to user")
+    p_setup.add_argument("--header", help="also write C header (e.g. app/breaks.h)")
+    p_setup.add_argument("--push", action="store_true", help="upload resulting .brkb to FM-1 over USB-MIDI")
+    p_setup.add_argument("--port", help="MIDI port name override")
+
+    p_build = sub.add_parser("build", help="non-interactive build from JSON manifest or folder of audio files")
+    p_build.add_argument("source", help="JSON manifest path or directory of WAV/MP3 files")
+    p_build.add_argument("-o", "--out", default="work/breakage.brkb", help="output .brkb path")
+    p_build.add_argument("--cache", default="work/breaks_cache", help="local download cache folder")
+    p_build.add_argument("--header", help="also write C header (e.g. app/breaks.h)")
+    p_build.add_argument("--allow-download", action="store_true", help="allow downloading URLs in manifest (after user approval)")
+
+    p_push = sub.add_parser("push", help="upload a .brkb break bank to FM-1 over USB-MIDI")
+    p_push.add_argument("bank", help="path to .brkb file")
+    p_push.add_argument("--port", help="MIDI port name override")
+
+    p_ins = sub.add_parser("inspect", help="verify CRCs and list slots in a .brkb file")
+    p_ins.add_argument("bank", help="path to .brkb file")
+
+    p_man = sub.add_parser("manifest", help="write default Rhythm-Lab manifest JSON and SAMPLES.md")
+    p_man.add_argument("-o", "--out", default="work/breaks_manifest.json", help="output JSON manifest")
+    p_man.add_argument("--doc", default="work/SAMPLES.md", help="output SAMPLES.md doc")
+
+    args = ap.parse_args()
+    if args.cmd == "setup":
+        cmd_setup(args)
+    elif args.cmd == "build":
+        src = pathlib.Path(args.source).expanduser()
+        if src.is_dir():
+            files = sorted(p for p in src.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".aiff", ".aif", ".flac", ".m4a"))
+            if not files:
+                sys.exit(f"no audio files found in {src}")
+            entries = [{"slot": i + 1, "name": files[i % len(files)].stem.replace("_", " ").replace("-", " ")[:15],
+                        "file": str(files[i % len(files)])} for i in range(16)]
+        else:
+            entries = json.loads(src.read_text())
+        build_from_entries(entries, pathlib.Path(args.cache).expanduser(), pathlib.Path(args.out).expanduser(),
+                           header_path=pathlib.Path(args.header) if args.header else None,
+                           allow_download=args.allow_download)
+    elif args.cmd == "push":
+        push_brkb(pathlib.Path(args.bank).expanduser(), port_name=args.port)
+    elif args.cmd == "inspect":
+        info = inspect_brkb(pathlib.Path(args.bank).expanduser().read_bytes())
+        print(f"BRKB v1 OK: {info['total_bytes']} bytes ({info['data_bytes']} B payload, {info['rate']} Hz)")
+        for s in info["slots"]:
+            print(f"  {s['slot']:2d}. {s['name']:15s}  {s['nsamples']} samples  ({s['nbytes']} B @ +{s['off']})")
+    elif args.cmd == "manifest":
+        out = pathlib.Path(args.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(RHYTHMLAB_CATALOG, indent=2) + "\n")
+        write_samples_doc(pathlib.Path(args.doc).expanduser(), RHYTHMLAB_CATALOG)
+        print(f"wrote {out} and {args.doc}")
+
+
+if __name__ == "__main__":
+    main()

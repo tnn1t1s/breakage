@@ -43,7 +43,15 @@
 #include "../shared/midiclock.c"
 #include "../shared/wire.c"
 #include "../shared/ui.c"
-#include "breaks.h"
+#if defined(__has_include)
+#  if __has_include("breaks.h") && !defined(BREAKAGE_NO_BUILTIN_BREAKS)
+#    include "breaks.h"
+#    define HAS_BUILTIN_BREAKS 1
+#  endif
+#endif
+#ifndef HAS_BUILTIN_BREAKS
+#  define HAS_BUILTIN_BREAKS 0
+#endif
 #include "../shared/bass.h"
 #include "bass_data.h"
 #include "../shared/loomfx/loomfx.h"
@@ -121,8 +129,8 @@ static void sel_set_mask(sel_t *s, uint16_t m, int32_t n, int32_t base, int32_t 
     else
         sel_commit(s, n, base, 0);
 }
-/* ---- the breaks (breaks.h, shared/sampbank.c), decoded into one of two buffers (the one playing, the next one).
- * Split across .bss and .pool so .bss keeps >30 KiB headroom for cpu2 stacks and future features. */
+/* ---- the breaks (flash BRKB bank, optional compiled-in breaks.h, or procedural synth fallback), decoded into
+ * one of two buffers (the one playing, the next one). Split across .bss and .pool so .bss keeps >30 KiB headroom. */
 #include "../shared/sampbank.c"
 static uint8_t buf0[BK_MAX];                      /* mu-law, 8 bits: .bss */
 static uint8_t buf1[BK_MAX] PLAT_POOL;            /* mu-law, 8 bits: .pool */
@@ -130,7 +138,212 @@ static uint8_t *const buf[2] = {buf0, buf1};
 static volatile uint8_t play_b;                   /* the buffer playing */
 static volatile uint8_t pend_ready;               /* its buffer is decoded */
 
-static void decode(uint32_t k, uint8_t *d) { sb_decode(k, d, BK_MAX, BK_RATE); }
+/* Flash Break Bank (BRKB): stored in free flash outside APP_STORE_MAP (0xC2000..0xDFFFF) so uploaded breaks survive
+ * firmware updates and public .fwsc releases need zero third-party audio compiled in.
+ *   Header:  0x97000 (4 KB, written LAST as atomic commit)
+ *   Data A:  0x98000..0xC2000 (42 * 4096 = 172,032 B, PLAT_DATA)
+ *   Data B:  0xD4000..0xDC000 ( 8 * 4096 =  32,768 B, PLAT_DATA)
+ *   Data C:  0xE5000..0xFC000 (23 * 3840 =  88,320 B, PLAT_XDATA1: last 256 B/sector kept 0xFF for bootloader) */
+#define BRKB_MAGIC     0x424B5242u                /* "BRKB" */
+#define BRKB_VER       1u
+#define BRKB_CMD       0x48u                      /* APP_USB_CMD: upload .brkb break bank */
+#define BRKB_OK_ADDR   0xC0000000u
+#define BRKB_FAIL_ADDR 0xCF000000u
+#define BRKB_HDR_SEC   0x97000u
+#define BRKB_REG_A_SZ  (42u * 4096u)
+#define BRKB_REG_B_SZ  (8u * 4096u)
+#define BRKB_REG_C_SZ  (23u * 3840u)
+#define BRKB_MAX_DATA  (BRKB_REG_A_SZ + BRKB_REG_B_SZ + BRKB_REG_C_SZ)   /* 293,120 B */
+#define BRKB_SYNTH_LEN 31129u                     /* 1 bar @ 170 BPM, 22,050 Hz */
+
+typedef struct {
+    uint32_t data_off;
+    uint32_t nsamples;
+    uint32_t nbytes;
+    char name[16];
+} brkb_slot_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t count;
+    uint32_t rate;
+    uint32_t data_bytes;
+    uint32_t data_crc;
+    uint32_t hdr_crc;
+    brkb_slot_t slot[16];
+} brkb_hdr_t;
+
+static const brkb_hdr_t *brkb;                    /* XIP flash pointer to valid BRKB header (0 = none loaded) */
+
+static uint32_t brkb_crc_step(uint32_t crc, const uint8_t *p, uint32_t n)
+{
+    uint32_t i, j;
+    for (i = 0; i < n; i++) {
+        crc ^= p[i];
+        for (j = 0; j < 8u; j++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return crc;
+}
+static uint32_t brkb_hdr_crc(const brkb_hdr_t *h)
+{
+    brkb_hdr_t tmp;
+    memcpy(&tmp, h, sizeof tmp);
+    tmp.hdr_crc = 0;
+    return ~brkb_crc_step(0xFFFFFFFFu, (const uint8_t *)&tmp, (uint32_t)sizeof tmp);
+}
+static uint32_t brkb_phys(uint32_t off, uint32_t *avail)
+{
+    if (off < BRKB_REG_A_SZ) {
+        if (avail) *avail = BRKB_REG_A_SZ - off;
+        return 0x98000u + off;
+    }
+    off -= BRKB_REG_A_SZ;
+    if (off < BRKB_REG_B_SZ) {
+        if (avail) *avail = BRKB_REG_B_SZ - off;
+        return 0xD4000u + off;
+    }
+    off -= BRKB_REG_B_SZ;
+    {
+        uint32_t sec = off / 3840u, in = off % 3840u;
+        if (avail) *avail = 3840u - in;
+        return 0xE5000u + sec * 4096u + in;
+    }
+}
+static int brkb_hdr_valid(const brkb_hdr_t *h)
+{
+    uint32_t k;
+    if (!h || h->magic != BRKB_MAGIC || h->version != BRKB_VER || h->count != 16u)
+        return 0;
+    if (h->rate < 8000u || h->rate > 48000u || h->data_bytes == 0u || h->data_bytes > BRKB_MAX_DATA)
+        return 0;
+    if (brkb_hdr_crc(h) != h->hdr_crc)
+        return 0;
+    for (k = 0; k < 16u; k++) {
+        uint32_t ns = h->slot[k].nsamples, nb = h->slot[k].nbytes, df = h->slot[k].data_off;
+        if (ns == 0u || ns > BK_MAX || nb < (ns + 1u) / 2u || df > h->data_bytes || nb > h->data_bytes - df)
+            return 0;
+    }
+    return 1;
+}
+static void brkb_scan(void)
+{
+    const uint8_t *p = plat_data(BRKB_HDR_SEC);
+    const brkb_hdr_t *h = (const brkb_hdr_t *)(const void *)p;
+    brkb = (p && brkb_hdr_valid(h)) ? h : 0;
+}
+static const char *brk_name(uint32_t k)
+{
+    k &= 15u;
+    if (brkb)
+        return brkb->slot[k].name;
+#if HAS_BUILTIN_BREAKS
+    return BANK_NAME[k];
+#else
+    {
+        static const char *const SYN[16] = {
+            "synth 1", "synth 2", "synth 3", "synth 4", "synth 5", "synth 6", "synth 7", "synth 8",
+            "synth 9", "synth 10", "synth 11", "synth 12", "synth 13", "synth 14", "synth 15", "synth 16"
+        };
+        return SYN[k];
+    }
+#endif
+}
+static uint32_t brk_len(uint32_t k)
+{
+    k &= 15u;
+    if (brkb)
+        return brkb->slot[k].nsamples;
+#if HAS_BUILTIN_BREAKS
+    return BANK_LEN[k];
+#else
+    return BRKB_SYNTH_LEN;
+#endif
+}
+#if !HAS_BUILTIN_BREAKS
+static void synth_break_decode(uint32_t k, uint8_t *d)   /* procedural 1-bar jungle kit fallback when no bank is loaded */
+{
+    uint32_t i, sl_len = BRKB_SYNTH_LEN / 16u, rng = 0x12345678u ^ (k * 0x9E3779B9u);
+    static const uint16_t KICK[4] = {0x0405u, 0x0401u, 0x0501u, 0x0805u};
+    static const uint16_t SNARE[4] = {0x1290u, 0x1090u, 0x5210u, 0x1490u};
+    uint16_t km = KICK[k & 3u], sm = SNARE[(k >> 2) & 3u];
+    for (i = 0; i < BRKB_SYNTH_LEN; i++) {
+        uint32_t s = i / sl_len, p = i - s * sl_len;
+        int32_t v = 0;
+        if (s > 15u) s = 15u;
+        rng = rng * 1664525u + 1013904223u;
+        if ((km >> s) & 1u) {
+            float t = (float)p * (1.0f / 22050.0f);
+            float env = fm_expf(-t * 28.0f);
+            float ph = (160.0f * env + 52.0f) * t * 6.2831853f;
+            v += (int32_t)(fm_sinf(ph) * env * 22000.0f);
+        }
+        if ((sm >> s) & 1u) {
+            float t = (float)p * (1.0f / 22050.0f);
+            float env = fm_expf(-t * 24.0f);
+            int32_t nz = (int32_t)(rng >> 17) - 16384;
+            v += (int32_t)((float)nz * env * 1.15f + fm_sinf(t * 1180.0f) * env * 9000.0f);
+        }
+        if (p < 700u) {
+            float env = 1.0f - (float)p * (1.0f / 700.0f);
+            int32_t nz = (int32_t)(rng >> 18) - 8192;
+            v += (int32_t)((float)nz * env * env * ((s & 1u) ? 0.55f : 0.35f));
+        }
+        if (v > 32767) v = 32767;
+        if (v < -32768) v = -32768;
+        d[i] = to_ulaw(v);
+    }
+}
+#endif
+static uint32_t brkb_decode_flash(uint32_t k, uint8_t *d, uint32_t max)
+{
+    const brkb_slot_t *sl = &brkb->slot[k & 15u];
+    uint32_t n = sl->nsamples < max ? sl->nsamples : max, i;
+    int32_t pred = 0, idx = 0;
+    uint32_t loff = sl->data_off, avail = 0;
+    const uint8_t *ptr = 0;
+    for (i = 0; i < n; i++) {
+        uint8_t byte;
+        int32_t c, st, df;
+        if ((i & 1u) == 0u) {
+            if (!avail) {
+                uint32_t phys = brkb_phys(loff, &avail);
+                ptr = plat_data(phys);
+                if (!ptr) break;
+            }
+            byte = *ptr++;
+            avail--;
+            loff++;
+            c = byte & 15;
+        } else {
+            c = (ptr[-1] >> 4) & 15;
+        }
+        st = SB_STEP[idx];
+        df = st >> 3;
+        if (c & 4) df += st;
+        if (c & 2) df += st >> 1;
+        if (c & 1) df += st >> 2;
+        pred += c & 8 ? -df : df;
+        pred = pred > 32767 ? 32767 : pred < -32768 ? -32768 : pred;
+        idx += SB_IDX[c & 7];
+        idx = idx < 0 ? 0 : idx > 88 ? 88 : idx;
+        d[i] = to_ulaw(pred);
+    }
+    return i;
+}
+static void decode(uint32_t k, uint8_t *d)
+{
+    if (brkb)
+        brkb_decode_flash(k, d, BK_MAX);
+#if HAS_BUILTIN_BREAKS
+    else
+        sb_decode(k, d, BK_MAX, BK_RATE);
+#else
+    else
+        synth_break_decode(k, d);
+#endif
+}
 
 static void choose(uint32_t k)                    /* a key: the break at the next bar line (at once when stopped) */
 {
@@ -664,7 +877,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 }
                 amp += ((tk >= 0 ? 1.0f : 0.0f) - amp) * 0.005f;
                 if (b >= 0 && amp > 0.0001f) {
-                    uint32_t N = BANK_LEN[b];
+                    uint32_t N = brk_len((uint32_t)b);
                     float p = (float)((uint32_t)(tk < 0 ? 0 : tk) % L) + f + nudge_t;   /* the clock in the loop, ticks */
                     while (p < 0.0f)
                         p += (float)L;
@@ -1008,6 +1221,7 @@ void app_init(void)
     BP_R[24] = 1.0f;
     for (i = 1; i <= 24u; i++)
         BP_R[24 + i] = BP_R[23 + i] * 1.05946309f, BP_R[24 - i] = BP_R[25 - i] * 0.94387431f;
+    brkb_scan();
     choose(0);
 #if FM1B_CPU2
     plat_cpu2_set(1);
@@ -2258,7 +2472,7 @@ static void dly_text(int v, char *b);
 static void say_state(void)                       /* the answer to 0x10 */
 {
     char t[96], u[16];
-    t[0] = 0; cat(t, "break "); u_text((uint32_t)(BRK->pat.now + 1), u); cat(t, u); cat(t, " "); cat(t, BRK->pat.now >= 0 ? BANK_NAME[BRK->pat.now] : "-");
+    t[0] = 0; cat(t, "break "); u_text((uint32_t)(BRK->pat.now + 1), u); cat(t, u); cat(t, " "); cat(t, BRK->pat.now >= 0 ? brk_name((uint32_t)BRK->pat.now) : "-");
     cat(t, "  next "); u_text((uint32_t)(BRK->pat.next + 1), u); cat(t, u);
     cat(t, "  var "); u_text((uint32_t)BRK->var.now, u); cat(t, u); cat(t, " "); cat(t, BRK->var.now > 0 ? KVAR_NAME[BRK->pat.now < 0 ? 0 : BRK->pat.now][BRK->var.now - 1] : "original");
     wire_line(t);
@@ -2529,7 +2743,7 @@ static void wave_peaks(void)
     uint32_t x, i, N;
     if (BRK->pat.now < 0)
         return;
-    N = BANK_LEN[BRK->pat.now];
+    N = brk_len((uint32_t)BRK->pat.now);
     for (x = 0; x < 240u; x++) {
         int32_t lo = 0, hi = 0;
         for (i = x * N / 240u; i < (x + 1u) * N / 240u; i++) {
@@ -2809,7 +3023,7 @@ static void draw_break_stage(int edit_mode)
         wave_peaks();
     if (fit_slice && BRK->pat.now >= 0 && bpm > 1.0f) {
         float loop_s = (float)BARS_T[bars_i] * (60.0f / 24.0f) / bpm;
-        fill_r = ((float)BANK_LEN[BRK->pat.now] / BK_RATE) / loop_s;
+        fill_r = ((float)brk_len((uint32_t)BRK->pat.now) / BK_RATE) / loop_s;
     }
     cv_begin(240, 134, COL_BG);
     /* 16-slice chop strip at top */
@@ -3739,7 +3953,7 @@ static void draw_page(void)
     char hdr_r[32], ctx_l[40], ctx_r[24], u[16];
     hdr_r[0] = ctx_l[0] = ctx_r[0] = 0;
     /* Header right badge */
-    if (sc == SC_BREAK && BRK->pat.now >= 0) upper(BANK_NAME[BRK->pat.now], hdr_r);
+    if (sc == SC_BREAK && BRK->pat.now >= 0) upper(brk_name((uint32_t)BRK->pat.now), hdr_r);
     else if (sc == SC_BASS) upper(BASS_SOUND_NAME[BASS_LINE_SOUND[BAS->pat.now]], hdr_r);
     else if (page == PG_MASTER) { cat(hdr_r, "GR -"); f1_text(master_gr_db(MST), u); cat(hdr_r, u); }
     else if (page == PG_REVERB || page == PG_FXV) upper(fx_pick_name(fx_pick[FX_REV]), hdr_r);
@@ -3760,7 +3974,7 @@ static void draw_page(void)
         else if (BRK->pat.now >= 0) {
             float bpm = mc_bpm() > 1.0f ? mc_bpm() : (float)int_bpm;
             float loop_s = (float)BARS_T[bars_i] * (60.0f / 24.0f) / bpm;
-            float sp = (float)BANK_LEN[BRK->pat.now] / BK_RATE / loop_s;
+            float sp = (float)brk_len((uint32_t)BRK->pat.now) / BK_RATE / loop_s;
             int32_t st10 = (int32_t)(12.0f * fm_log2f(sp) * 10.0f + (sp >= 1.0f ? 0.5f : -0.5f));
             cat(ctx_l, "VARI "); s_text(st10 / 10, u); cat(ctx_l, u); cat(ctx_l, ".");
             u_text((uint32_t)(st10 < 0 ? -st10 : st10) % 10u, u); cat(ctx_l, u); cat(ctx_l, " ST");
@@ -4114,14 +4328,14 @@ static void draw_home(void)
     cv_begin(240, 144, COL_BG);
     /* Groove Waveform (local y = 0..76) */
     t[0] = 0;
-    if (b >= 0) { u_text((uint32_t)b + 1u, u); cat(t, u); cat(t, " "); upper(BANK_NAME[b], u); cat(t, u); }
+    if (b >= 0) { u_text((uint32_t)b + 1u, u); cat(t, u); cat(t, " "); upper(brk_name((uint32_t)b), u); cat(t, u); }
     cv_text(8, 2, &FONT_B, t, BRK->mute || BRK->pat.rest ? COL_TEXT_DIM : COL_BREAK);
     /* Single highest-priority right status badge */
     t[0] = 0;
     {
         uint16_t bc = COL_TEXT_MID, bg = COL_SURF2;
         if (BRK->pat.next >= 0) {
-            cat(t, "> "); upper(BANK_NAME[BRK->pat.next], u); cat(t, u);
+            cat(t, "> "); upper(brk_name((uint32_t)BRK->pat.next), u); cat(t, u);
             bc = COL_BG; bg = COL_ARM;
         } else if (lfo_oct > 0.0f) {
             cat(t, lfo_to == LTO_BREAK ? "LFO > BRK" : "LFO > BAS");
@@ -4260,6 +4474,112 @@ void app_ui_init(void)
     slot_scan();
 }
 void app_redraw(void) { ui_dirty = 1; }
+
+static void brkb_draw_pct(uint32_t pct)
+{
+    char t[16], u[8];
+    if (pct > 100u) pct = 100u;
+    cv_begin(240, 120, COL_BG);
+    cv_text((240 - text_w(&FONT_B, "LOADING BREAK BANK")) / 2, 18, &FONT_B, "LOADING BREAK BANK", COL_BREAK);
+    cv_rect(20, 52, 200, 16, COL_SURF2);
+    if (pct > 0u)
+        cv_rect(20, 52, (int32_t)(pct * 2u), 16, COL_BREAK);
+    t[0] = 0; u_text(pct, u); cat(t, u); cat(t, "%");
+    cv_text((240 - text_w(&FONT_M, t)) / 2, 78, &FONT_M, t, COL_TEXT_HI);
+    cv_blit(0, 60);
+}
+void app_usb_cmd(const uint8_t *d, uint32_t n)
+{
+    uint32_t magic, total_len, want_crc, pos, data_crc, file_crc, last_sec = 0xFFFFFFFFu, last_pct = 999u;
+    brkb_hdr_t hdr;
+    uint8_t chunk[512], ack[8];
+    int err = 0;
+    if (n != 19u || d[2] != BRKB_CMD)
+        return;
+    magic = rd32(d + 6);
+    total_len = rd32(d + 10);
+    want_crc = rd32(d + 14);
+    if (magic != BRKB_MAGIC)
+        return;
+    if (mc_running()) {
+        if (mc_is_internal())
+            mc_int_run(0);
+        else {
+            plat_host_patience(500u, 2000u);
+            plat_host_read(BRKB_FAIL_ADDR | 10u, ack, 8u);
+            pop("STOP DAW", "TO LOAD BREAKS", 1600u);
+            return;
+        }
+    }
+    if (total_len < (uint32_t)sizeof hdr + 16u || total_len > (uint32_t)sizeof hdr + BRKB_MAX_DATA) {
+        err = 1;
+        goto done;
+    }
+    plat_host_patience(2000u, 180000u);
+    if (plat_host_read(0u, (uint8_t *)&hdr, (uint32_t)sizeof hdr) != 0) { err = 2; goto done; }
+    if (!brkb_hdr_valid(&hdr) || (uint32_t)sizeof hdr + hdr.data_bytes != total_len) { err = 3; goto done; }
+
+    lcd_fill(0, 0, 240, 240, COL_BG);
+    brkb_draw_pct(0u);
+    brkb = 0;                                     /* invalidate old header first so interrupted upload never reads junk */
+    if (plat_data_erase(BRKB_HDR_SEC) != 0) { err = 4; goto done; }
+
+    file_crc = brkb_crc_step(0xFFFFFFFFu, (const uint8_t *)&hdr, (uint32_t)sizeof hdr);
+    data_crc = 0xFFFFFFFFu;
+    for (pos = 0; pos < hdr.data_bytes; ) {
+        uint32_t take = hdr.data_bytes - pos;
+        uint32_t sub = 0, pct;
+        if (take > 512u) take = 512u;
+        if (plat_host_read((uint32_t)sizeof hdr + pos, chunk, take) != 0) { err = 5; goto done; }
+        data_crc = brkb_crc_step(data_crc, chunk, take);
+        file_crc = brkb_crc_step(file_crc, chunk, take);
+        while (sub < take) {
+            uint32_t avail = 0, phys = brkb_phys(pos + sub, &avail);
+            uint32_t sec = phys & ~0xFFFu;
+            uint32_t step = take - sub;
+            if (step > avail) step = avail;
+            if (step > (sec + 4096u) - phys) step = (sec + 4096u) - phys;
+            if (sec != last_sec) {
+                if (plat_data_erase(sec) != 0) { err = 6; goto done; }
+                last_sec = sec;
+            }
+            if (plat_data_write(phys, chunk + sub, step) != 0) { err = 7; goto done; }
+            sub += step;
+        }
+        pos += take;
+        pct = pos * 100u / hdr.data_bytes;
+        if (pct >= last_pct + 2u || pct == 100u || last_pct == 999u) {
+            brkb_draw_pct(pct);
+            last_pct = pct;
+        }
+    }
+    if (~data_crc != hdr.data_crc || ~file_crc != want_crc) { err = 8; goto done; }
+    if (plat_data_write(BRKB_HDR_SEC, &hdr, (uint32_t)sizeof hdr) != 0) { err = 9; goto done; }
+
+done:
+    brkb_scan();
+    if (!err && brkb) {
+        int cur = BRK->pat.now >= 0 ? BRK->pat.now : 0;
+        BRK->pat.next = -1;
+        BRK->pat.now = -1;
+        choose((uint32_t)cur);
+        wv_for = -1;
+        plat_host_patience(1000u, 3000u);
+        plat_host_read(BRKB_OK_ADDR, ack, 8u);
+        pop("BREAK BANK", "LOADED", 1800u);
+    } else {
+        int cur = BRK->pat.now >= 0 ? BRK->pat.now : 0;
+        BRK->pat.next = -1;
+        BRK->pat.now = -1;
+        choose((uint32_t)cur);
+        wv_for = -1;
+        plat_host_patience(1000u, 3000u);
+        plat_host_read(BRKB_FAIL_ADDR | (uint32_t)(err & 0xFF), ack, 8u);
+        pop("BREAK BANK", "LOAD FAILED", 1800u);
+    }
+    lcd_fill(0, 0, 240, 240, COL_BG);
+    ui_dirty = 1;
+}
 void app_frame(void)
 {
     static uint32_t last;
