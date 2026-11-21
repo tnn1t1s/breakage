@@ -394,10 +394,11 @@ static volatile uint8_t fit_slice, bars_i = 1;    /* bars_i: 0 1/2 bar, 1 one ba
 static const uint32_t BARS_T[3] = {48u, 96u, 192u};   /* the loop, in clock ticks */
 static const char *const BARS_S[3] = {"1/2 bar", "1 bar", "2 bars"};
 /* the break's pitch (BREAK's PITCH page): a lane of 2 bars x 16 steps in semitones, and each bar's own; the sampler's
- * repitch, so up is shorter (a gap after it) and down is cut by the next step. Every other bar line (tk / 96) picks
- * the bar. All 0: the break plays as without it, sample for sample */
+ * repitch, with TAIL ON reading continuously into the next slice (no stutter gaps on upward pitch) and TAIL CUT ending
+ * the slice early for crisp air-gaps. Every other bar line (tk / 96) picks the bar. All 0: plays as without it */
 static volatile int8_t bp_st[2][16], bp_bar[2];
 static volatile uint8_t bp_any;                   /* (any of it not 0: VARI plays by steps) */
+static volatile uint8_t bp_tail = 1;              /* upward pitch tail: 0 CUT (ends early), 1 ON (continuous read) */
 static float BP_R[49];                            /* 2^(st / 12), st -24..+24 (app_init) */
 static float bp_ratio(int32_t bar, uint32_t k)
 {
@@ -591,6 +592,7 @@ static uint8_t lfo_k;
 static int32_t lfo_last16 = -1;
 static float lfo_pos;
 static fx_svf_t kflt;                              /* the break's low-pass (the LFO on the break) */
+static fx_svf_t brk_rflt;                          /* upward-pitch reconstruction low-pass (2-pole Butterworth) */
 static void lfo_preset(int i)
 {
     int k;
@@ -722,15 +724,24 @@ static void c1_voices_job(uint32_t sb)
     c1_vjob.tf = c1_vjob.do_fx0 ? c1_run_lag_fx(sb, c1_vjob.o, m) : 0u;
 }
 
-static float sample_at(const uint8_t *b, uint32_t n, float x)   /* linear, wrapping */
+static float sample_at(const uint8_t *b, uint32_t n, float x)   /* 4-pt Catmull-Rom cubic, wrapping */
 {
-    uint32_t i = (uint32_t)x;
-    float f = x - (float)i, a, c;
+    uint32_t i = (uint32_t)x, im, ip1, ip2;
+    float f = x - (float)i, y0, y1, y2, y3, c0, c1, c2, c3;
     if (i >= n)
         i %= n;
-    a = ulaw[b[i]];
-    c = ulaw[b[i + 1u < n ? i + 1u : 0u]];
-    return (a + (c - a) * f) * (1.0f / 32768.0f);
+    im = i ? i - 1u : n - 1u;
+    ip1 = i + 1u < n ? i + 1u : 0u;
+    ip2 = ip1 + 1u < n ? ip1 + 1u : 0u;
+    y0 = ulaw[b[im]];
+    y1 = ulaw[b[i]];
+    y2 = ulaw[b[ip1]];
+    y3 = ulaw[b[ip2]];
+    c0 = y1;
+    c1 = 0.5f * (y2 - y0);
+    c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return (((c3 * f + c2) * f + c1) * f + c0) * (1.0f / 32768.0f);
 }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
@@ -828,7 +839,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         /* Break + global LFO (k-rate 16) + Bass (bass_block 16) on CPU0 in parallel with CPU1 */
         for (k0 = 0; k0 < m; k0 += 16u) {
             uint32_t km = m - k0 < 16u ? m - k0 : 16u, jj;
-            float f_buf[16], bon_buf[16], mg_bass_buf[16];
+            float f_buf[16], bon_buf[16], mg_bass_buf[16], blk_r = 1.0f;
+            static float brk_r_last = -1.0f;
             for (jj = 0; jj < km; jj++) {
                 float f, s = 0.0f;
                 int32_t tk = mc_advance(&f), b = BRK->pat.now;
@@ -903,12 +915,19 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                         jn = kjoins_next(kk), jp = kjoins_prev(kk);
                         if (bp_any) {                 /* (pitched: its own read; a join only between two unpitched) */
                             r = bp_ratio(bi, kk);
+                            blk_r = r;
                             jn = jn && r == 1.0f && bp_ratio(kk == 15u ? bi ^ 1 : bi, kk + 1u) == 1.0f;
                             jp = jp && r == 1.0f && bp_ratio(kk == 0u ? bi ^ 1 : bi, kk - 1u) == 1.0f;
                         }
-                        tt = t * r;                   /* (up: the slice ends before the step does) */
-                        e = tt > t ? tt : t;
-                        if (tt < len) {
+                        tt = t * r;
+                        if (bp_tail) {                /* TAIL ON: read continuously through the step (no upward gap) */
+                            if (t > len - xf && xf > 0.0f && !jn)
+                                g = (len - t) * inv_xf;
+                            if (t < fin && !jp)
+                                g *= t * inv_fin;
+                            s = sample_at(buf[play_b], N, (float)kslice(kk) * len + tt) * g;
+                        } else if (tt < len) {        /* TAIL CUT: upward slice ends early for crisp air-gaps */
+                            e = tt > t ? tt : t;
                             if (e > len - xf && xf > 0.0f && !(jn && e == t))
                                 g = (len - e) * inv_xf;
                             if (t < fin && !jp)
@@ -918,14 +937,30 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     } else {                          /* slice: each 16th from its slice, at the break's own pitch */
                         float per = (float)L * (1.0f / 16.0f), qq = p * (16.0f * inv_L);
                         uint32_t kk = (uint32_t)qq;
-                        float t = (qq - (float)kk) * per * slice_scale * (bp_any ? bp_ratio(bi, kk) : 1.0f);
-                        float len = (float)N * (1.0f / 16.0f), g = 1.0f;
-                        if (t < len) {
-                            if (t > len - xf && xf > 0.0f)
-                                g = (len - t) * inv_xf;
-                            if (t < fin)
-                                g *= t * inv_fin;
-                            s = sample_at(buf[play_b], N, (float)kslice(kk) * len + t) * g;
+                        float step_len = per * slice_scale, t0, r = 1.0f, tt, len = (float)N * (1.0f / 16.0f), g = 1.0f;
+                        if (kk > 15u)
+                            kk = 15u;
+                        t0 = (qq - (float)kk) * step_len;
+                        if (bp_any) {
+                            r = bp_ratio(bi, kk);
+                            blk_r = r;
+                        }
+                        tt = t0 * r;
+                        if (bp_any && bp_tail) {
+                            float lim = len < step_len ? len : step_len;
+                            if (t0 < lim) {
+                                if (t0 > lim - xf && xf > 0.0f)
+                                    g = (lim - t0) * inv_xf;
+                                if (t0 < fin)
+                                    g *= t0 * inv_fin;
+                                s = sample_at(buf[play_b], N, (float)kslice(kk) * len + tt) * g;
+                            }
+                        } else if (tt < len) {
+                            if (tt > len - xf && xf > 0.0f)
+                                g = (len - tt) * inv_xf;
+                            if (t0 < fin)
+                                g *= t0 * inv_fin;
+                            s = sample_at(buf[play_b], N, (float)kslice(kk) * len + tt) * g;
                         }
                     }
                 }
@@ -940,6 +975,32 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 pad_rest_buf[j] = part[P_PADS].pat.rest;
                 sfx_rest_buf[j] = part[P_HITS].pat.rest;
                 rb_brk[j] = s * amp * kgain * kon * mg[P_BREAK];
+            }
+            /* upward-pitch reconstruction LPF (2-pole Butterworth, Q=0.707, zero resonance) */
+            if (bp_any) {
+                if (blk_r != brk_r_last) {
+                    float cut = blk_r > 1.0f ? fm_clampf(18000.0f / (1.0f + 3.2f * (blk_r - 1.0f)), 4200.0f, 18000.0f)
+                                             : 18000.0f;
+                    brk_r_last = blk_r;
+                    fx_svf_set_r(&brk_rflt, cut, 1.41421356f);
+                }
+                {
+                    const float g_ = brk_rflt.g, r_ = brk_rflt.r, h_ = brk_rflt.h;
+                    float fs1 = brk_rflt.s1, fs2 = brk_rflt.s2;
+                    for (jj = 0; jj < km; jj++) {
+                        float x_ = rb_brk[k0 + jj];
+                        float hp_ = (x_ - r_ * fs1 - g_ * fs1 - fs2) * h_;
+                        float bp_ = g_ * hp_ + fs1;
+                        fs1 = fm_flush(g_ * hp_ + bp_);
+                        float lp_ = g_ * bp_ + fs2;
+                        fs2 = fm_flush(g_ * bp_ + lp_);
+                        rb_brk[k0 + jj] = lp_;
+                    }
+                    brk_rflt.s1 = fs1; brk_rflt.s2 = fs2;
+                }
+            } else if (brk_r_last >= 0.0f) {
+                fx_svf_reset(&brk_rflt);
+                brk_r_last = -1.0f;
             }
             /* global LFO at 16-sample k-rate (eliminates 16x SVF retunes and exp2f/sin per sample) */
             {
@@ -1261,7 +1322,7 @@ static float fclamp(float v, float lo, float hi);
 enum { PB_GLOBAL, PB_PART, PB_FX, PB_MASTER, PB_BASS, PB_LFO, PB_PAD, PB_SFX };
 enum { PG_BPM, PG_XF, PG_NUDGE, PG_FIT, PG_BARS, PG_SFXPITCH, PG_SFXDLY, PG_SFXVERB, PG_CTHR, PG_CRATIO, PG_CATT, PG_CREL,
        PG_DLYW, PG_LFOPRE, PG_LFOTO, PG_LFOOCT, PG_LFOBASE, PG_LFOQ, PG_PADPRE,
-       PG_BASSOCT, PG_PADOCT, PG_SLOTQ };   /* (PB_GLOBAL's fields) */
+       PG_BASSOCT, PG_PADOCT, PG_SLOTQ, PG_BPTAIL };   /* (PB_GLOBAL's fields) */
 enum { PP_PSET, PP_VSET, PP_PNOW, PP_VNOW, PP_DB, PP_SEND, PP_MUTE, PP_PITCH };              /* (PB_PART's) */
 typedef struct { uint16_t off; uint8_t n; } fld_t;
 #define FD(T, f) {(uint16_t)offsetof(T, f), (uint8_t)sizeof(((T *)0)->f)}
@@ -1324,7 +1385,7 @@ static uint32_t pre_take(uint8_t *b)              /* the unit's settings now -> 
     RGF(PG_CTHR, sfx_comp.thr), RGF(PG_CRATIO, sfx_comp.ratio), RGF(PG_CATT, sfx_comp.att), RGF(PG_CREL, sfx_comp.rel);
     RG8(PG_DLYW, dly_width), RG8(PG_LFOPRE, lfo_pre), RG8(PG_LFOTO, lfo_to);
     RGF(PG_LFOOCT, lfo_oct), RGF(PG_LFOBASE, lfo_base), RGF(PG_LFOQ, lfo_q), RG8(PG_PADPRE, stab_pre);
-    RG8(PG_BASSOCT, bass_oct), RG8(PG_PADOCT, pad_oct), RG8(PG_SLOTQ, slot_qi);
+    RG8(PG_BASSOCT, bass_oct), RG8(PG_PADOCT, pad_oct), RG8(PG_SLOTQ, slot_qi), RG8(PG_BPTAIL, bp_tail);
     for (k = 0; k < NPART; k++) {
         uint16_t ps = part[k].pat.set, vs = part[k].var.set;
         uint8_t sd[NFX];
@@ -1373,6 +1434,7 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
     if (mode != PUT_KEYS) {
         stab_pend = 0;
         memset((void *)bp_st, 0, sizeof bp_st), bp_bar[0] = bp_bar[1] = 0;   /* (no lane kept: none) */
+        bp_tail = 1;                              /* (older presets without PG_BPTAIL default to ON) */
     }
     for (k = 0; k < (int)BASS_SOUNDS && mode != PUT_KEYS; k++)   /* (the sounds from their factory ones: then what
                                                                   *  was changed) */
@@ -1408,6 +1470,7 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
             else if (f == PG_BASSOCT) bass_oct = (int8_t)clamp(c, -1, 1);
             else if (f == PG_PADOCT) pad_oct = (int8_t)clamp(c, -2, 1);
             else if (f == PG_SLOTQ) slot_qi = (uint8_t)clamp(c, 0, 2);
+            else if (f == PG_BPTAIL) bp_tail = (uint8_t)(c != 0);
         } else if (blk == PB_GLOBAL && ln == 2u && f == PG_BPM) {
             int16_t t;
             memcpy(&t, v, 2);
@@ -1748,7 +1811,7 @@ typedef struct {
     int16_t nlo, nhi;                             /* ... in nlo..nhi */
     const char *const *list;
 } knob_t;
-static const char *const FIT_S[2] = {"VARI", "SLICE"}, *const ROUTE_S[2] = {"BASS", "BREAK"};
+static const char *const FIT_S[2] = {"VARI", "SLICE"}, *const TAIL_S[2] = {"CUT", "ON"}, *const ROUTE_S[2] = {"BASS", "BREAK"};
 static const char *const CLOCK_S[2] = {"INT", "SYNC"}, *const FACT_S[2] = {"NO", "ARMED"}, *const CONF_S[2] = {"-", "TURN"};
 static const char *const SLOTQ_S[3] = {"1 BAR", "2 BARS", "4 BARS"}, *const DASH_S[1] = {"-"};
 static const char *const SHAPE_S[5] = {"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN"}, *const SPAN_S[2] = {"AS SET", "2 BARS"};
@@ -1784,7 +1847,9 @@ static const knob_t KN[NPG][4] = {
                    .nlo = -20, .nhi = 20}},
     [PG_BRKP] = {{.name = "STEP", .kind = KN_CUSTOM, .arg = KC_BPSTEP, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
                  {.name = "BAR", .kind = KN_CUSTOM, .arg = KC_BPBAR, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
-                 {.name = "-", .fmt = F_LIST, .list = DASH_S}, {.name = "-", .fmt = F_LIST, .list = DASH_S}},
+                 {.name = "-", .fmt = F_LIST, .list = DASH_S},
+                 {.name = "TAIL", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&bp_tail), .hi = 1,
+                  .nscale = 1, .nhi = 1, .list = TAIL_S}},
     [PG_BASS1] = {{.name = "CUT", .kind = KN_SNDF, .step_kind = KS_EXP, .fmt = F_HZ, .after = KA_BASS, .arg = SNDOFF(cut),
                    .lo = 40, .hi = 9000, .step = 12, .nscale = 100, .nhi = 781},     /* a semitone a click */
                   {.name = "REZ", .kind = KN_SNDF, .fmt = F_F1, .after = KA_BASS, .arg = SNDOFF(q), .lo = 0.5f, .hi = 12,
@@ -4233,6 +4298,7 @@ static void draw_map(void)
         L[n][0] = "WHITE", L[n++][1] = "pick a step";
         L[n][0] = "WHITE+K1", L[n++][1] = "step pitch";
         L[n][0] = "K2", L[n++][1] = "bar pitch";
+        L[n][0] = "K4", L[n++][1] = "tail cut / on";
         L[n][0] = "SELECT", L[n++][1] = "bar 1 / 2";
         L[n][0] = "OCT - +", L[n++][1] = "12 down / up";
         L[n][0] = "OCT both", L[n++][1] = "step to 0";
@@ -4694,6 +4760,8 @@ int app_expect(const char *what, int *got)
         *got = bp_eb + 1;
     else if (!strcmp(what, "bpsum"))             /* every step of both bars, summed */
     { int i, a = 0; for (i = 0; i < 32; i++) a += bp_st[i >> 4][i & 15]; *got = a; }
+    else if (!strcmp(what, "bptail"))            /* upward pitch tail: 0 CUT, 1 ON */
+        *got = bp_tail;
     else if (!strcmp(what, "map"))               /* HOME held: the controls map up */
         *got = map_up;
     else if (!strcmp(what, "pop"))               /* a large message up */

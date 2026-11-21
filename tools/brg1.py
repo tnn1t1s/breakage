@@ -48,6 +48,7 @@ GLOBAL_FIELDS = [
     (19, "bass_oct",       "i8",  -1,    1,       None),
     (20, "pad_oct",        "i8",  -2,    1,       None),
     (21, "slot_quant",     "u8",  0,     2,       ["1 bar", "2 bars", "4 bars"]),
+    (22, "break_pitch_tail", "u8", 0,    1,       ["cut", "on"]),
 ]
 GLOBAL_BY_ID = {f[0]: f for f in GLOBAL_FIELDS}
 GLOBAL_BY_NAME = {f[1]: f for f in GLOBAL_FIELDS}
