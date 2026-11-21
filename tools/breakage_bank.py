@@ -241,6 +241,34 @@ def pack_brkb(slots: list[tuple[str, list[int]]]) -> bytes:
     return hdr + bytes(payload)
 
 
+def pack_from_header(header_path: pathlib.Path) -> bytes:
+    """Pack an existing app/breaks.h (BANK_NAME, BANK_LEN, BANK_0..15 ADPCM) losslessly into BRKB v1."""
+    import re
+    txt = header_path.read_text()
+    names = re.findall(r'"([^"]*)"', re.search(r"BANK_NAME\[BANK_N\]\s*=\s*\{([^}]+)\}", txt).group(1))
+    lens = [int(x) for x in re.search(r"BANK_LEN\[BANK_N\]\s*=\s*\{([^}]+)\}", txt).group(1).split(",")]
+    if len(names) != 16 or len(lens) != 16:
+        raise ValueError(f"expected 16 breaks in {header_path}")
+    payload = bytearray()
+    descs = bytearray()
+    for k in range(16):
+        m = re.search(rf"BANK_{k}\[\d+\]\s*=\s*\{{([^}}]+)\}}", txt)
+        if not m:
+            raise ValueError(f"missing BANK_{k} in {header_path}")
+        adp = bytes(int(x) for x in re.findall(r"\d+", m.group(1)))
+        off = len(payload)
+        payload.extend(adp)
+        nm = names[k].strip().lower()[:15].encode("ascii", "replace").ljust(16, b"\x00")
+        descs.extend(struct.pack("<III16s", off, lens[k], len(adp), nm))
+    if len(payload) > BRKB_MAX_DATA:
+        raise ValueError(f"bank payload {len(payload)} B exceeds FM-1 flash window {BRKB_MAX_DATA} B")
+    data_crc = zlib.crc32(payload) & 0xFFFFFFFF
+    hdr_zero = struct.pack("<4sIIIIII", BRKB_MAGIC, BRKB_VER, 16, BRKB_RATE, len(payload), data_crc, 0) + bytes(descs)
+    hdr_crc = zlib.crc32(hdr_zero) & 0xFFFFFFFF
+    hdr = struct.pack("<4sIIIIII", BRKB_MAGIC, BRKB_VER, 16, BRKB_RATE, len(payload), data_crc, hdr_crc) + bytes(descs)
+    return hdr + bytes(payload)
+
+
 def inspect_brkb(blob: bytes) -> dict:
     hdr_sz = 28 + 16 * 28
     if len(blob) < hdr_sz:
@@ -514,6 +542,10 @@ def main():
     p_man.add_argument("-o", "--out", default="work/breaks_manifest.json", help="output JSON manifest")
     p_man.add_argument("--doc", default="work/SAMPLES.md", help="output SAMPLES.md doc")
 
+    p_hdr = sub.add_parser("from-header", help="pack an existing app/breaks.h losslessly into .brkb")
+    p_hdr.add_argument("header", help="path to breaks.h")
+    p_hdr.add_argument("-o", "--out", default="work/classic16.brkb", help="output .brkb path")
+
     args = ap.parse_args()
     if args.cmd == "setup":
         cmd_setup(args)
@@ -543,6 +575,12 @@ def main():
         out.write_text(json.dumps(RHYTHMLAB_CATALOG, indent=2) + "\n")
         write_samples_doc(pathlib.Path(args.doc).expanduser(), RHYTHMLAB_CATALOG)
         print(f"wrote {out} and {args.doc}")
+    elif args.cmd == "from-header":
+        blob = pack_from_header(pathlib.Path(args.header).expanduser())
+        out = pathlib.Path(args.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(blob)
+        print(f"wrote {out} ({len(blob)} bytes, lossless from {args.header})")
 
 
 if __name__ == "__main__":
