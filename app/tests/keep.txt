@@ -8,6 +8,7 @@ tap EDIT
 tap EDIT
 tap EDIT
 tap EDIT
+tap EDIT
 wait 200
 expect page 14
 turn K1 -10
@@ -16,7 +17,7 @@ tapkey w3
 tap EDIT
 wait 200
 expect page 20
-tapkey w1
+tapkey w2
 turn K3 5
 turn ALGO 2
 turn K4 20

@@ -16,6 +16,7 @@ tap HOME
 tap EDIT
 tap EDIT
 tap EDIT
+tap EDIT
 wait 50
 tapkey w4
 tapkey b9
@@ -37,6 +38,7 @@ turn ALGO 1
 wait 50
 spin K4 40
 tap HOME
+tap EDIT
 tap EDIT
 tap EDIT
 tap EDIT

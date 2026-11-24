@@ -3,7 +3,7 @@
 # (green) while running; OCT- / OCT+ the octave of the part on screen (both: none), lit by its sign; ENV the part's
 # envelope page; GLO the global pages (CLOCK, TEMPO, LOAD; FACTORY, CPU, XRUNS, CONFIRM); HOME held: the controls
 wait 300
-expect leddim 1273
+expect leddim 1529
 expect ledlit 0
 shot u0_main.png
 tap PLAY
@@ -14,10 +14,11 @@ wait 100
 # BASS: OCT moves the bass line's octave
 tap EDIT
 tap EDIT
+tap EDIT
 wait 100
 expect page 4
 expect ledlit 16
-expect leddim 13551
+expect leddim 13807
 tap OCT-
 wait 100
 expect bassoct -1
@@ -62,6 +63,7 @@ wait 100
 expect page 0
 expect bassoct 1
 # SFX: OCT moves PITCH by 12; ENV its envelope page
+tap EDIT
 tap EDIT
 tap EDIT
 tap EDIT
@@ -139,4 +141,4 @@ shot u6_factory_done.png
 tap GLO
 wait 1500
 expect page 0
-expect leddim 1273
+expect leddim 1529

@@ -1,6 +1,4 @@
-# MIX (EDIT x5 from the main page): the view the parts' meters, its knobs their levels; white keys 1..4 mute and
-# unmute the break, the bass, the SFX, the pads (lit while heard); the patterns stay as they are; ALGO: MIX DELAY,
-# MIX REVERB, MIX MOD (each part's send); the main page says which are muted
+# MIX (5 strips: BRK1, BRK2, BASS, SFX, PADS): W1..W5 mute 1:1; SELECT slides 4-knob focus window 1-4 / 2-5
 wait 300
 tap PLAY
 wait 600
@@ -9,14 +7,17 @@ tap EDIT
 tap EDIT
 tap EDIT
 tap EDIT
+tap EDIT
 wait 200
 expect page 20
 expect mute 0
+expect mixwin 0
 shot m0_mix.png
+# W1 mutes BRK1 (bit 0 = 1), W3 mutes BASS (bit 1 = 2) -> mask 3
 tapkey w0
 wait 100
 expect mute 1
-tapkey w1
+tapkey w2
 wait 100
 expect mute 3
 expect break 0
@@ -32,6 +33,9 @@ tapkey w0
 wait 100
 expect mute 2
 turn K1 -3
+turn SELECT 1
+wait 100
+expect mixwin 1
 turn ALGO 1
 wait 200
 expect page 21

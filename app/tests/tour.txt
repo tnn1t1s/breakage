@@ -18,6 +18,8 @@ wait 150
 shot t02_break.png
 tap EDIT
 wait 150
+tap EDIT
+wait 150
 shot t03_bassv.png
 turn ALGO 1
 turn K1 -5

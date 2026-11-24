@@ -1,6 +1,6 @@
 # The break's PITCH page (BREAK 3/3): the white keys are the 16 steps (tap: pick; held: K1 sets them together), K1
 # the step's pitch, K2 the bar's, SELECT bar 1 / 2, OCT -12 / +12 (both: 0; held a second, no step: the bar cleared).
-# Kept in a preset slot. (An empty lane plays as before: every other test's wav is unchanged)
+# K3 MODE (S950: the Akai's voice, the default; CLEAN: cubic), K4 TAIL (CUT, the default; RUN). Kept in a preset slot.
 wait 300
 tap EDIT
 wait 100
@@ -11,7 +11,14 @@ wait 100
 expect page 3
 expect bpany 0
 expect bpeb 1
-expect bptail 1
+expect bptail 0
+expect bpmode 0
+spin K3 1
+wait 100
+expect bpmode 1
+spin K3 -1
+wait 100
+expect bpmode 0
 tapkey w4
 wait 100
 expect bpcur 5
@@ -60,9 +67,9 @@ wait 3000
 wavstop
 shot p2_playing.png
 leds
-spin K4 -1
+spin K4 1
 wait 100
-expect bptail 0
+expect bptail 1
 press HOME
 wait 600
 expect map 1
@@ -86,9 +93,9 @@ wait 100
 spin ALGO 1
 wait 100
 expect page 3
-spin K4 1
+spin K4 -1
 wait 100
-expect bptail 1
+expect bptail 0
 press OCT-
 press OCT+
 wait 1300
@@ -113,4 +120,4 @@ wait 3500
 expect bpany 1
 expect bpsum 5
 expect bpbar -2
-expect bptail 0
+expect bptail 1

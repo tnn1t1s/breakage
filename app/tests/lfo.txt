@@ -12,7 +12,7 @@ wait 100
 expect lfoto 1
 turn K1 -3
 expect lfoto 0
-turn K1 2
+turn K1 1
 expect lfoto 1
 wav lfo_break.wav
 wait 2900

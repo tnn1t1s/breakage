@@ -40,7 +40,7 @@ GLOBAL_FIELDS = [
     (11, "sfx_comp_rel",   "f32", 5.0,   2000.0,  None),
     (12, "delay_width",    "u8",  0,     127,     None),
     (13, "lfo_preset",     "i8",  -1,    9,       None),
-    (14, "lfo_to",         "u8",  0,     1,       ["bass", "break"]),
+    (14, "lfo_to",         "u8",  0,     3,       ["bass", "break", "brk2", "drums"]),
     (15, "lfo_oct",        "f32", 0.0,   6.0,     None),
     (16, "lfo_base_hz",    "f32", 20.0,  12000.0, None),
     (17, "lfo_q",          "f32", 0.0,   12.0,    None),
@@ -48,13 +48,26 @@ GLOBAL_FIELDS = [
     (19, "bass_oct",       "i8",  -1,    1,       None),
     (20, "pad_oct",        "i8",  -2,    1,       None),
     (21, "slot_quant",     "u8",  0,     2,       ["1 bar", "2 bars", "4 bars"]),
-    (22, "break_pitch_tail", "u8", 0,    1,       ["cut", "on"]),
+    (22, "break_pitch_tail", "u8", 0,    1,       ["cut", "run"]),
+    (23, "break_pitch_mode", "u8", 0,    1,       ["s950", "clean"]),
+    (24, "layer_hpf_hz",     "f32", 60.0, 4000.0, None),
+    (25, "layer_tight",      "i8",  20,   100,    None),
+    (26, "layer_pitch",      "i8",  -12,  12,     None),
+    (27, "layer_fit",        "u8",  0,    1,      ["vari", "slice"]),
+    (28, "layer_nudge_ms",   "i8",  -20,  20,     None),
+    (29, "break_hpf_hz",     "f32", 60.0, 4000.0, None),
+    (30, "break_tight",      "i8",  20,   100,    None),
+    (31, "break_pitch",      "i8",  -12,  12,     None),
+    (32, "break_pan",        "i8",  -100, 100,    None),
+    (33, "layer_pan",        "i8",  -100, 100,    None),
+    (34, "layer_bars",       "u8",  0,    2,      ["1/2", "1", "2"]),
+    (35, "layer_xfade_ms",   "i8",  0,    20,     None),
 ]
 GLOBAL_BY_ID = {f[0]: f for f in GLOBAL_FIELDS}
 GLOBAL_BY_NAME = {f[1]: f for f in GLOBAL_FIELDS}
 
 # PB_PART instances & fields
-PART_NAMES = ["break", "bass", "sfx", "pads"]
+PART_NAMES = ["break", "bass", "sfx", "pads", "layer"]
 PP_PSET, PP_VSET, PP_PNOW, PP_VNOW, PP_DB, PP_SEND, PP_MUTE, PP_PITCH = range(8)
 
 # PB_FX instances & picks (shared/loomfx/loomfx.h)

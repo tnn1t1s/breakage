@@ -1,0 +1,149 @@
+# Unified 2-Break Architecture: Break 1 & Break 2 symmetric TONE/TIMING pages, stereo PAN, 5-strip MIX + SELECT window, BRK2 MOD send, 4-target LFO, preset roundtrip
+wait 300
+expect break 0
+expect b1hpf 60
+expect b1tight 100
+expect b1pitch 0
+expect b1pan 0
+expect layerrest 1
+expect layerhpf 320
+expect layertight 80
+expect layerpitch 0
+expect layerpan 15
+expect layerbars 1
+expect layerxf 4
+expect sfxrev 70
+
+# Break 1 Page 1 (TONE): HPF, TIGHT, PITCH, PAN + Page 2 (TIMING)
+tap EDIT
+wait 150
+expect page 1
+turn K1 4
+turn K2 -2
+turn K3 2
+turn K4 -3
+wait 150
+expect b1tight 90
+expect b1pitch 2
+expect b1pan -15
+shot l0_brk1_tone.png
+turn ALGO 1
+wait 150
+expect page 2
+shot l0_brk1_time.png
+
+# Direct ARP shortcut opens BREAK 2 (page 38)
+tap ARP
+wait 150
+expect page 38
+shot l0_layer_rest.png
+
+# Pick break 3 (Think) + variation 2 while playing alongside Break 1 (Amen)
+tap PLAY
+wav layer.wav
+wait 400
+tapkey w2
+wait 1600
+expect layer 2
+expect layerrest 0
+tapkey b1
+wait 1600
+expect layervar 2
+
+# Break 2 Page 1 (TONE): HPF, TIGHT, PITCH, PAN
+turn K1 4
+turn K2 -3
+turn K3 3
+turn K4 3
+wait 300
+expect layertight 65
+expect layerpitch 3
+expect layerpan 30
+shot l1_layer_live.png
+
+# ALGO switches to BREAK 2 TIME (page 39): FIT, BARS, NUDGE, XFADE
+turn ALGO 1
+wait 150
+expect page 39
+turn K1 1
+turn K2 1
+turn K3 3
+turn K4 4
+wait 300
+expect layerbars 2
+expect layerxf 8
+shot l2_layer_time.png
+
+# 4-target Global LFO: BASS (0) -> BRK 1 (1) -> BRK 2 (2) -> DRUMS (3)
+tap LFO
+wait 150
+turn K2 20
+turn K1 1
+turn K1 1
+turn K1 1
+wait 200
+expect lfoto 3
+shot l2_lfo_drums.png
+
+# HOME shows 5-part deck + Break 2 badge + 4-knob dock
+tap HOME
+wait 300
+expect page 0
+shot l3_home_l2.png
+
+# 5-strip MIX: W2 mutes Break 2 (bit 4 = 16), SELECT slides focus window 1-4 <-> 2-5, BRK2 MOD send reachable!
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 150
+expect page 20
+expect mixwin 0
+tapkey w1
+wait 150
+expect mute 16
+tapkey w1
+wait 150
+expect mute 0
+turn SELECT 1
+wait 150
+expect mixwin 1
+shot l4_mix_win1.png
+turn SELECT -1
+wait 150
+expect mixwin 0
+turn ALGO 3
+wait 150
+expect page 23
+turn K2 20
+wait 150
+expect brk2mod 40
+shot l4_mix_mod.png
+
+# EDIT iterates cleanly: MIX -> BREAK 1 (1) -> BREAK 2 (38) -> BASS (4)
+tap EDIT
+wait 150
+expect page 1
+tap EDIT
+wait 150
+expect page 38
+tap EDIT
+wait 150
+expect page 4
+
+# Stop and verify preset keep + reload preserves full symmetric Break 1 + Break 2 + LFO + MIX state
+tap PLAY
+wavstop
+wait 4500
+expect presetload 1
+expect layer 2
+expect layertight 65
+expect layerpitch 3
+expect layerpan 30
+expect layerbars 2
+expect layerxf 8
+expect b1pan -15
+expect brk2mod 40
+expect lfoto 3

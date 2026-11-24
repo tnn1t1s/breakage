@@ -546,6 +546,12 @@ def main():
     p_hdr.add_argument("header", help="path to breaks.h")
     p_hdr.add_argument("-o", "--out", default="work/classic16.brkb", help="output .brkb path")
 
+    p_pat = sub.add_parser("patch", help="replace specific slot(s) in an existing .brkb without re-encoding untouched slots")
+    p_pat.add_argument("base", help="input .brkb file")
+    p_pat.add_argument("-o", "--out", required=True, help="output .brkb file")
+    p_pat.add_argument("--slot", action="append", required=True,
+                       help="SLOT:NAME:FILE[:BARS[:BAR]] or SLOT:NAME:FILE@START_S:DUR_S (1-based SLOT)")
+
     args = ap.parse_args()
     if args.cmd == "setup":
         cmd_setup(args)
@@ -581,6 +587,66 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(blob)
         print(f"wrote {out} ({len(blob)} bytes, lossless from {args.header})")
+    elif args.cmd == "patch":
+        base_blob = pathlib.Path(args.base).expanduser().read_bytes()
+        info = inspect_brkb(base_blob)
+        hdr_sz = 28 + 16 * 28
+        base_payload = base_blob[hdr_sz:]
+        # Keep existing raw ADPCM bytes for all 16 slots by default
+        raw_slots = []
+        for s in info["slots"]:
+            adp = base_payload[s["off"]:s["off"] + s["nbytes"]]
+            raw_slots.append([s["name"], s["nsamples"], adp])
+        for spec in args.slot:
+            parts = spec.split(":", 2)
+            if len(parts) != 3:
+                sys.exit(f"bad --slot spec {spec!r}")
+            idx = int(parts[0]) - 1
+            if not (0 <= idx < 16):
+                sys.exit(f"slot must be 1..16 (got {parts[0]})")
+            name = parts[1].strip().lower()[:15]
+            fspec = parts[2]
+            start_s = dur_s = None
+            bars = None
+            bar = 1
+            if "@" in fspec:
+                fpath_s, span = fspec.rsplit("@", 1)
+                a, b = span.split(":", 1)
+                start_s, dur_s = float(a), float(b)
+            else:
+                fpath_s = fspec
+                if ":" in fpath_s and not pathlib.Path(fpath_s).exists():
+                    fp_parts = fpath_s.rsplit(":", 2)
+                    if len(fp_parts) == 3 and fp_parts[1].isdigit() and fp_parts[2].isdigit():
+                        fpath_s, bars, bar = fp_parts[0], int(fp_parts[1]), int(fp_parts[2])
+                    else:
+                        fp_parts = fpath_s.rsplit(":", 1)
+                        if len(fp_parts) == 2 and fp_parts[1].isdigit():
+                            fpath_s, bars = fp_parts[0], int(fp_parts[1])
+            pcm, meta = process_break(pathlib.Path(fpath_s).expanduser(), bars=bars, bar=bar,
+                                      start_s=start_s, dur_s=dur_s)
+            ns = min(len(pcm), BRKB_MAX_SAMPLES)
+            adp = encode_adpcm(pcm[:ns])
+            old_name = raw_slots[idx][0]
+            raw_slots[idx] = [name, ns, adp]
+            print(f"  slot {idx + 1:2d}: {old_name:15s} -> {name:15s}  ({meta['src_bpm']} BPM -> 170 BPM, {len(adp)} B)")
+        payload = bytearray()
+        descs = bytearray()
+        for nm_s, ns, adp in raw_slots:
+            off = len(payload)
+            payload.extend(adp)
+            nm = nm_s.strip().lower()[:15].encode("ascii", "replace").ljust(16, b"\x00")
+            descs.extend(struct.pack("<III16s", off, ns, len(adp), nm))
+        if len(payload) > BRKB_MAX_DATA:
+            sys.exit(f"bank payload {len(payload)} B exceeds FM-1 flash window {BRKB_MAX_DATA} B")
+        data_crc = zlib.crc32(payload) & 0xFFFFFFFF
+        hdr_zero = struct.pack("<4sIIIIII", BRKB_MAGIC, BRKB_VER, 16, BRKB_RATE, len(payload), data_crc, 0) + bytes(descs)
+        hdr_crc = zlib.crc32(hdr_zero) & 0xFFFFFFFF
+        hdr = struct.pack("<4sIIIIII", BRKB_MAGIC, BRKB_VER, 16, BRKB_RATE, len(payload), data_crc, hdr_crc) + bytes(descs)
+        out = pathlib.Path(args.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(hdr + bytes(payload))
+        print(f"wrote {out} ({len(hdr) + len(payload)} bytes)")
 
 
 if __name__ == "__main__":
