@@ -13,6 +13,8 @@ wait 100
 expect breakvar 6
 tap EDIT
 wait 100
+tap EDIT
+wait 100
 expect page 4
 tapkey b2
 wait 100

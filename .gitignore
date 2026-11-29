@@ -5,7 +5,7 @@ __pycache__/
 *.pyc
 breaks.h
 hits.h
-app/web/
+app/web/words/
 build-out/
 .claude/skills/
 .agents/skills/

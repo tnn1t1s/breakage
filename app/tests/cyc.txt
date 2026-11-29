@@ -81,7 +81,7 @@ wait 1430
 expect breakvar 4
 # the bass's: its own set, the break's left as it is
 tap EDIT
-wait 100
+tap EDIT
 tap EDIT
 wait 100
 expect page 4

@@ -6,6 +6,7 @@ tap EDIT
 tap EDIT
 tap EDIT
 tap EDIT
+tap EDIT
 wait 100
 expect page 14
 expect padrest 1

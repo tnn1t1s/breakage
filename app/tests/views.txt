@@ -10,6 +10,9 @@ turn ALGO 1
 wait 200
 expect page 2
 tap EDIT
+wait 150
+expect page 38
+tap EDIT
 wait 1500
 expect page 4
 shot v2_bass.png

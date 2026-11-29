@@ -52,8 +52,22 @@ curl -fsS --max-time 60 "$BUNDLE_URL" -o "$W/bundle.tgz"
 [ "$(sha256sum "$W/bundle.tgz" | cut -d' ' -f1)" = "$BUNDLE_SHA" ] || { echo "bundle: hash mismatch"; exit 1; }
 tar xzf "$W/bundle.tgz"
 
+if [ -n "${WEB_ONLY:-}" ]; then   # the browser emulator alone: no firmware, no device checks
+  step "emsdk"
+  git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git "$W/emsdk"
+  "$W/emsdk/emsdk" install 3.1.74 >/dev/null && "$W/emsdk/emsdk" activate 3.1.74 >/dev/null
+  set +u; . "$W/emsdk/emsdk_env.sh" >/dev/null 2>&1; set -u
+  step "emulator (wasm)"
+  "$W/py/bin/python" base/tools/build.py app --web ${RELEASE:+--release "$RELEASE"} 2>&1 | tail -8
+  rm -rf app/build/emu/o2
+  tar czf "$W/emu.tgz" -C app/build/emu .
+  base64 -w0 "$W/emu.tgz" > "$W/emu.tgz.b64"
+  echo "EMU $(stat -c %s "$W/emu.tgz") bytes"
+  step done
+  exit 0
+fi
 step "build"
-JIELI_TOOLCHAIN="$W/jieli/toolchain" AC79_SDK="$W/sdk" "$W/py/bin/python" base/tools/build.py app 2>&1 | tail -40
+JIELI_TOOLCHAIN="$W/jieli/toolchain" AC79_SDK="$W/sdk" "$W/py/bin/python" base/tools/build.py app ${RELEASE:+--release "$RELEASE"} 2>&1 | tail -40
 
 step "RAM: the largest .data/.bss objects"
 E=$(ls app/build/*.elf | head -1)
@@ -84,4 +98,19 @@ F=$(ls app/build/*.fwsc | head -1)
 sha256sum "$F"
 base64 -w0 "$F" > "$W/out.fwsc.b64"
 echo "OUT $(basename "$F") $(stat -c %s "$F") bytes"
+
+if [ -n "${SITE:-}" ]; then
+  step "emsdk"
+  git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git "$W/emsdk"
+  "$W/emsdk/emsdk" install 3.1.74 >/dev/null && "$W/emsdk/emsdk" activate 3.1.74 >/dev/null
+  set +u; . "$W/emsdk/emsdk_env.sh" >/dev/null 2>&1; set -u; which emcc
+  step "emulator (wasm)"
+  "$W/py/bin/python" base/tools/build.py app --web ${RELEASE:+--release "$RELEASE"} 2>&1 | tail -8
+  step "site"
+  N=$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' app/fm1.toml | tr 'A-Z' 'a-z')
+  "$W/py/bin/python" base/tools/make_site.py app "app/build/$N-$RELEASE.fwsc" "$RELEASE" "$W/site" 2>&1 | tail -4
+  tar czf "$W/site.tgz" -C "$W/site" .
+  base64 -w0 "$W/site.tgz" > "$W/site.tgz.b64"
+  echo "SITE $(stat -c %s "$W/site.tgz") bytes"
+fi
 step done

@@ -5,6 +5,7 @@ wait 300
 tap EDIT
 tap EDIT
 tap EDIT
+tap EDIT
 wait 100
 expect page 7
 expect sfxrest 1

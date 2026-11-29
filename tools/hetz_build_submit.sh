@@ -13,7 +13,6 @@ fi
 # shellcheck disable=SC2086
 COPYFILE_DISABLE=1 tar czf "$XD/bundle.tgz" \
   --exclude='app/build' \
-  --exclude='app/web' \
   --exclude='app/hits.h' \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
@@ -28,11 +27,19 @@ SRV_PID=$!
 trap 'kill $SRV_PID 2>/dev/null; rm -rf "$XD"' EXIT
 BUNDLE_URL="http://$TS_IP:$PORT/bundle.tgz"
 JOB=$(mktemp)
-{ echo "BASE_COMMIT=$BASE_COMMIT"; echo "BUNDLE_URL=$BUNDLE_URL"; echo "BUNDLE_SHA=$BUNDLE_SHA"; echo "DIS_FN='${DIS_FN:-}'"
+{ echo "BASE_COMMIT=$BASE_COMMIT"; echo "BUNDLE_URL=$BUNDLE_URL"; echo "BUNDLE_SHA=$BUNDLE_SHA"; echo "DIS_FN='${DIS_FN:-}'"; echo "RELEASE='${RELEASE:-}'"; echo "SITE='${SITE:-}'"; echo "WEB_ONLY='${WEB_ONLY:-}'"
   cat tools/hetz_build.sh; } > "$JOB"
-python3 tools/hetz_run.py "$JOB" --fetch out.fwsc.b64 --out "$OUT" --cpus 4 --mem 8192 --timeout 3600 ${HETZ_ROLE:+--role "$HETZ_ROLE"}
+FETCH=out.fwsc.b64; [ -n "${WEB_ONLY:-}" ] && FETCH=emu.tgz.b64
+python3 tools/hetz_run.py "$JOB" --fetch $FETCH ${SITE:+site.tgz.b64} --out "$OUT" --cpus 4 --mem 8192 --timeout 3600 ${HETZ_ROLE:+--role "$HETZ_ROLE"}
 rm -f "$JOB"
 grep -E '^(== |OUT |[0-9a-f]{64} )|raqm|error|Error' "$OUT/stdout" || true
+if [ -n "${WEB_ONLY:-}" ]; then
+  mkdir -p "$OUT/emu" && base64 -d < "$OUT/emu.tgz.b64" | tar xzf - -C "$OUT/emu" && echo "emu: $OUT/emu"
+  exit 0
+fi
 NAME=$(sed -n 's/^OUT \([^ ]*\) .*/\1/p' "$OUT/stdout")
 base64 -d < "$OUT/out.fwsc.b64" > "$OUT/$NAME"
 shasum -a 256 "$OUT/$NAME"
+if [ -n "${SITE:-}" ] && [ -f "$OUT/site.tgz.b64" ]; then
+  mkdir -p "$OUT/site" && base64 -d < "$OUT/site.tgz.b64" | tar xzf - -C "$OUT/site" && echo "site: $OUT/site"
+fi
