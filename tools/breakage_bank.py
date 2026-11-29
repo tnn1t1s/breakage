@@ -7,10 +7,10 @@ from Rhythm-Lab's free breakbeats archive and/or any user-supplied WAV/MP3/AIFF/
 it directly into the FM-1's flash data windows over USB-MIDI with zero C compiler or SDK needed.
 
 Subcommands:
-  breakage_bank.py setup [--out bank.brkb] [--cache DIR] [--push]
-      Interactive setup: writes SAMPLES.md, asks permission before downloading free breaks from
-      rhythm-lab.com, lets you replace any slot 1..16 with your own breaks, post-processes all 16,
-      and optionally pushes to the FM-1.
+  breakage_bank.py setup [--pack classic|gen2|hybrid] [--out bank.brkb] [--cache DIR] [--push]
+      Interactive setup: lets you pick classic (16 1st-gen funk breaks), gen2 (16 2nd-gen jungle/DnB
+      breaks), or hybrid (8 classic + 8 gen2), writes SAMPLES.md, asks permission before downloading,
+      lets you replace any slot 1..16 with your own breaks, post-processes all 16, and optionally pushes.
 
   breakage_bank.py build SOURCE [-o bank.brkb] [--header app/breaks.h]
       Build a .brkb bank non-interactively from a JSON manifest or a directory of up to 16 audio files.
@@ -21,8 +21,11 @@ Subcommands:
   breakage_bank.py inspect BANK.brkb
       Verify CRCs and list the 16 slots inside a .brkb file.
 
-  breakage_bank.py manifest [-o breaks_manifest.json] [--doc SAMPLES.md]
-      Write the default 16-slot Rhythm-Lab manifest JSON and SAMPLES.md doc for editing or agent use.
+  breakage_bank.py manifest [--pack classic|gen2|hybrid] [-o breaks_manifest.json] [--doc SAMPLES.md]
+      Write a 16-slot manifest JSON and SAMPLES.md doc for editing or agent use.
+
+  breakage_bank.py list-packs
+      Print the available curated 16-slot break packs (classic, gen2, hybrid).
 """
 from __future__ import annotations
 
@@ -90,6 +93,76 @@ RHYTHMLAB_CATALOG = [
     {"slot": 16, "name": "scorpio",       "artist": "Dennis Coffey", "title": "Scorpio (part1)",
      "url": "https://rhythm-lab.com/sstorage/53/2015/03/Dennis Coffey - Scorpio (part1).wav", "bars": 4, "bar": 1},
 ]
+
+# 16 canonical 2nd-generation jungle/DnB breaks (resampled/layered derivatives from 1st-gen breaks)
+# Keys 1-8: heavy Break 1 anchors; Keys 9-16: Break 2 top-layers & rolling steppers.
+# All URLs are direct public Archive.org WAVs verified for Beat-1 alignment and exact bar counts.
+_IA_JJ = "https://archive.org/download/e0fafeb1f136717ef96884b8a4111417_jungle_jungle_-_1989_to_1999_samplepack/jungle_jungle_-_1989_to_1999_samplepack.zip/Jungle Jungle - 1989 to 1999 Samplepack/Breaks/"
+_IA_100 = "https://archive.org/download/e0fafeb1f136717ef96884b8a4111417_100_jungle_breaks/100_jungle_breaks.zip/100 JUNGLE BREAKS/"
+_IA_JW = "https://archive.org/download/s1gblwhrecrsx3klphga/Zero-G Jungle Warfare 1, 2 & 3/"
+_IA_ES = "https://archive.org/download/Ed-Solo-Classic-Remastered-Jungle-Breaks/Ed Solo - Classic Remastered Jungle Breaks/"
+_IA_FM1 = "https://archive.org/download/the-future-music-cd-volume-one/"
+
+GEN2_CATALOG = [
+    {"slot": 1,  "name": "tramen",       "artist": "Dom & Roland / DJ Trace", "title": "Mutant Revisited / Tramen",
+     "url": _IA_JJ + "Mutant Break.wav", "bars": 2, "bar": 1},
+    {"slot": 2,  "name": "boymerang",    "artist": "Boymerang", "title": "Still / Soul Beat Runna",
+     "url": _IA_JJ + "Still Break.wav", "bars": 1, "bar": 1},
+    {"slot": 3,  "name": "terrorist",    "artist": "Renegade / Ray Keith", "title": "Terrorist Amen",
+     "url": _IA_JJ + "Terrorist Amen.wav", "bars": 2, "bar": 1},
+    {"slot": 4,  "name": "terminator",   "artist": "Rufige Kru", "title": "Terminator (JW Vol.1)",
+     "url": _IA_JW + "VOL 1/Programmed Loops/Terminator 01-162.wav", "bars": 4, "bar": 1},
+    {"slot": 5,  "name": "angels fell",  "artist": "Dillinja", "title": "The Angels Fell",
+     "url": _IA_JJ + "Angles Break.wav", "bars": 1, "bar": 1},
+    {"slot": 6,  "name": "terrain",      "artist": "Dillinja", "title": "Unexplored Terrain (AMG 160dB)",
+     "url": _IA_JJ + "Terrain Break.wav", "bars": 2, "bar": 1},
+    {"slot": 7,  "name": "bombscare",    "artist": "2 Bad Mice / Kariya", "title": "Bombscare",
+     "url": _IA_100 + "bombscare.wav", "bars": 1, "bar": 1},
+    {"slot": 8,  "name": "hurt u so",    "artist": "Jonny L / Tuff Crew", "title": "Hurt U So",
+     "url": _IA_JJ + "Hurt U So Break.wav", "bars": 2, "bar": 1},
+    {"slot": 9,  "name": "the flow",     "artist": "Model 500 / Zero-G", "title": "Flow (JW Vol.1)",
+     "url": _IA_JW + "VOL 1/Straight Loops/Flow 162.wav", "bars": 4, "bar": 1},
+    {"slot": 10, "name": "pulp fiction", "artist": "Alex Reece", "title": "Pulp Fiction / Reece",
+     "url": _IA_100 + "REECE.WAV", "bars": 1, "bar": 1},
+    {"slot": 11, "name": "breakbeat 6b", "artist": "Origin Unknown", "title": "Valley of the Shadows (FM1 6B)",
+     "url": _IA_FM1 + "FM1 - Track 08.wav", "start_s": 16.209, "dur_s": 1.742},
+    {"slot": 12, "name": "helicopter",   "artist": "Deep Blue", "title": "The Helicopter Tune",
+     "url": _IA_JJ + "Heli Break.wav", "bars": 1, "bar": 1},
+    {"slot": 13, "name": "samurai",      "artist": "Photek / Zero-G", "title": "Samurai / Tighten Up (JW Vol.3)",
+     "url": _IA_JW + "VOL 3/Drum Loops/Samurai 165.5/Samurai 01.wav", "bars": 4, "bar": 1},
+    {"slot": 14, "name": "metropolis",   "artist": "Adam F", "title": "Metropolis",
+     "url": _IA_JJ + "Metropolis Break.wav", "bars": 2, "bar": 1},
+    {"slot": 15, "name": "shadow box",   "artist": "Nasty Habits (Doc Scott)", "title": "Shadow Boxing",
+     "url": _IA_JJ + "Box Break.wav", "bars": 2, "bar": 1},
+    {"slot": 16, "name": "jungle think", "artist": "Ed Solo", "title": "Remastered 175 BPM Jungle Think",
+     "url": _IA_ES + "ES_Think-1_A_175.wav", "bars": 4, "bar": 1},
+]
+
+# Hybrid dual-deck pack: Keys 1-8 = 8 classic 1st-gen funk breaks; Keys 9-16 = 8 canonical 2nd-gen jungle breaks
+HYBRID_CATALOG = [
+    {**RHYTHMLAB_CATALOG[0],  "slot": 1},   # amen brother
+    {**RHYTHMLAB_CATALOG[1],  "slot": 2},   # funky drummer
+    {**RHYTHMLAB_CATALOG[2],  "slot": 3},   # think
+    {**RHYTHMLAB_CATALOG[3],  "slot": 4},   # apache
+    {**RHYTHMLAB_CATALOG[4],  "slot": 5},   # hot pants
+    {**RHYTHMLAB_CATALOG[5],  "slot": 6},   # cold sweat
+    {**RHYTHMLAB_CATALOG[9],  "slot": 7},   # soul pride
+    {**RHYTHMLAB_CATALOG[12], "slot": 8},   # skull snaps
+    {**GEN2_CATALOG[0],       "slot": 9},   # tramen
+    {**GEN2_CATALOG[1],       "slot": 10},  # boymerang
+    {**GEN2_CATALOG[3],       "slot": 11},  # terminator
+    {**GEN2_CATALOG[4],       "slot": 12},  # angels fell
+    {**GEN2_CATALOG[8],       "slot": 13},  # the flow
+    {**GEN2_CATALOG[9],       "slot": 14},  # pulp fiction
+    {**GEN2_CATALOG[10],      "slot": 15},  # breakbeat 6b
+    {**GEN2_CATALOG[12],      "slot": 16},  # samurai
+]
+
+PACKS = {
+    "classic": ("Classic 1st-Gen Funk Breaks (rhythm-lab.com)", RHYTHMLAB_CATALOG),
+    "gen2":    ("Gen-2 Jungle & DnB Breaks (Tramen, Boymerang, Flow, Samurai - archive.org)", GEN2_CATALOG),
+    "hybrid":  ("Hybrid Dual-Deck Pack (Keys 1-8 Classic 1st-Gen + Keys 9-16 Gen-2 Jungle)", HYBRID_CATALOG),
+}
 
 # IMA ADPCM tables (identical to shared/sampbank.c and tools/make_bank.py)
 STEP = [
@@ -329,8 +402,9 @@ def write_samples_doc(doc_path: pathlib.Path, entries: list[dict]):
     lines += [
         "",
         "## Notice & Attribution",
-        "The optional Rhythm-Lab list links to individual free WAV breaks curated at https://rhythm-lab.com/breakbeats/.",
-        "Classic breakbeats come from commercial recordings; confirm you are using them strictly for your own personal use (and consider supporting Rhythm-Lab's curation work).",
+        "- **Classic 1st-Gen Pack:** Links to individual free WAV breaks curated at https://rhythm-lab.com/breakbeats/.",
+        "- **Gen-2 Jungle Pack:** Links to archived jungle/DnB sample collections hosted on https://archive.org/ (Blu Mar Ten Jungle Jungle 1989-1999, Zero-G Jungle Warfare, 100 Jungle Breaks, Ed Solo Remastered, Future Music CD Vol. 1).",
+        "- Classic breakbeats come from commercial recordings; confirm you are using them strictly for your own personal use.",
     ]
     doc_path.write_text("\n".join(lines) + "\n")
 
@@ -343,7 +417,7 @@ def download_url(url: str, dst: pathlib.Path):
     p = urllib.parse.urlsplit(url)
     safe_url = urllib.parse.urlunsplit((p.scheme, p.netloc, urllib.parse.quote(p.path, safe="/"), p.query, p.fragment))
     req = urllib.request.Request(safe_url, headers={"User-Agent": "Breakage-BankBuilder/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         data = r.read()
     dst.write_bytes(data)
 
@@ -445,11 +519,22 @@ def cmd_setup(args):
     cache_dir = pathlib.Path(args.cache).expanduser()
     out_path = pathlib.Path(args.out).expanduser()
     doc_path = pathlib.Path(args.doc).expanduser()
-    entries = [dict(e) for e in RHYTHMLAB_CATALOG]
+
+    pack_key = args.pack
+    if not pack_key:
+        print("\nChoose a Breakage 16-slot break pack:")
+        print("  1. classic - 16 classic 1st-gen funk breaks (Amen, Think, Funky Drummer, Apache...)")
+        print("  2. gen2    - 16 canonical 2nd-gen jungle/DnB breaks (Tramen, Boymerang, Flow, Samurai...)")
+        print("  3. hybrid  - 8 classic 1st-gen (keys 1-8) + 8 gen2 jungle breaks (keys 9-16)")
+        choice = input("Pack [1/2/3, default 1]: ").strip().lower()
+        pack_key = {"1": "classic", "classic": "classic", "2": "gen2", "gen2": "gen2", "3": "hybrid", "hybrid": "hybrid"}.get(choice, "classic")
+
+    pack_label, catalog = PACKS[pack_key]
+    entries = [dict(e) for e in catalog]
 
     write_samples_doc(doc_path, entries)
     print(f"\nWrote break catalog and length guide to: {doc_path}\n")
-    print("Breakage 16-Slot Default Break List (from https://rhythm-lab.com/breakbeats/):")
+    print(f"Breakage 16-Slot Pack '{pack_key}' ({pack_label}):")
     for e in entries:
         print(f"  {e['slot']:2d}. {e['name']:15s}  ({e['artist']} - {e['title']})")
     print()
@@ -458,9 +543,9 @@ def cmd_setup(args):
     print("  Breakage automatically extracts 1 bar, normalizes to -1 dBFS, and resamples to 170 BPM.")
     print()
 
-    ans = input("Would you like to download these free breaks from rhythm-lab.com for your own personal use? [y/N]: ").strip().lower()
-    use_rl = ans in ("y", "yes")
-    if not use_rl:
+    ans = input(f"Would you like to download these free '{pack_key}' breaks for your own personal use? [y/N]: ").strip().lower()
+    use_dl = ans in ("y", "yes")
+    if not use_dl:
         folder = input("Enter a folder containing your own break files (up to 16 WAV/MP3 files): ").strip()
         if not folder:
             sys.exit("cancelled: no breaks selected")
@@ -505,9 +590,9 @@ def cmd_setup(args):
 
     write_samples_doc(doc_path, entries)
     print("\nProcessing 16 breaks...")
-    build_from_entries(entries, cache_dir, out_path,
+    build_from_entries(entries, cache_dir / pack_key, out_path,
                        header_path=pathlib.Path(args.header) if args.header else None,
-                       allow_download=use_rl)
+                       allow_download=use_dl)
     if args.push:
         push_brkb(out_path, port_name=args.port)
 
@@ -517,6 +602,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_setup = sub.add_parser("setup", help="interactive break-bank builder + optional USB upload")
+    p_setup.add_argument("--pack", choices=tuple(PACKS.keys()), help="curated break pack (classic, gen2, or hybrid)")
     p_setup.add_argument("-o", "--out", default="work/breakage.brkb", help="output .brkb path")
     p_setup.add_argument("--cache", default="work/breaks_cache", help="local download cache folder")
     p_setup.add_argument("--doc", default="work/SAMPLES.md", help="manifest doc path shown to user")
@@ -538,9 +624,12 @@ def main():
     p_ins = sub.add_parser("inspect", help="verify CRCs and list slots in a .brkb file")
     p_ins.add_argument("bank", help="path to .brkb file")
 
-    p_man = sub.add_parser("manifest", help="write default Rhythm-Lab manifest JSON and SAMPLES.md")
+    p_man = sub.add_parser("manifest", help="write a curated 16-slot manifest JSON and SAMPLES.md")
+    p_man.add_argument("--pack", choices=tuple(PACKS.keys()), default="classic", help="curated pack: classic, gen2, or hybrid")
     p_man.add_argument("-o", "--out", default="work/breaks_manifest.json", help="output JSON manifest")
     p_man.add_argument("--doc", default="work/SAMPLES.md", help="output SAMPLES.md doc")
+
+    sub.add_parser("list-packs", help="list available curated 16-slot break packs (classic, gen2, hybrid)")
 
     p_hdr = sub.add_parser("from-header", help="pack an existing app/breaks.h losslessly into .brkb")
     p_hdr.add_argument("header", help="path to breaks.h")
@@ -576,11 +665,17 @@ def main():
         for s in info["slots"]:
             print(f"  {s['slot']:2d}. {s['name']:15s}  {s['nsamples']} samples  ({s['nbytes']} B @ +{s['off']})")
     elif args.cmd == "manifest":
+        _, catalog = PACKS[args.pack]
         out = pathlib.Path(args.out).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(RHYTHMLAB_CATALOG, indent=2) + "\n")
-        write_samples_doc(pathlib.Path(args.doc).expanduser(), RHYTHMLAB_CATALOG)
-        print(f"wrote {out} and {args.doc}")
+        out.write_text(json.dumps(catalog, indent=2) + "\n")
+        write_samples_doc(pathlib.Path(args.doc).expanduser(), catalog)
+        print(f"wrote {out} and {args.doc} (pack: {args.pack})")
+    elif args.cmd == "list-packs":
+        for key, (label, catalog) in PACKS.items():
+            print(f"\n[{key}] {label}")
+            for e in catalog:
+                print(f"  {e['slot']:2d}. {e['name']:15s}  ({e['artist']} - {e['title']})")
     elif args.cmd == "from-header":
         blob = pack_from_header(pathlib.Path(args.header).expanduser())
         out = pathlib.Path(args.out).expanduser()

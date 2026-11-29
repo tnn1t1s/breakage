@@ -11,19 +11,27 @@ Breakage stores 16 one-bar breaks in the FM-1's flash data windows (`0x97000..0x
 
 ## Workflow (Always Follow This Order)
 
-### Step 1: Write the Manifest & Ask User Approval First
-Before downloading any third-party breaks, generate the default manifest and readable `SAMPLES.md`:
+### Step 1: Choose a Pack, Write the Manifest & Ask User Approval First
+Breakage ships three curated 16-slot break packs (plus full custom slot replacement):
+- **`classic`** (default): 16 classic 1st-gen funk/soul breaks from `https://rhythm-lab.com/breakbeats/` (Amen, Funky Drummer, Think, Apache, Hot Pants, Cold Sweat, Soul Pride, Skull Snaps, etc.).
+- **`gen2`**: 16 canonical 2nd-gen jungle/DnB breaks from `https://archive.org/` (Keys 1-8 Break 1 anchors: Tramen, Boymerang, Terrorist, Terminator, Angels Fell, Terrain, Bombscare, Hurt U So; Keys 9-16 Break 2 top-layers & steppers: The Flow, Pulp Fiction, Breakbeat 6B, Helicopter, Samurai, Metropolis, Shadow Box, Jungle Think).
+- **`hybrid`**: Best-of-both dual-deck pack with Keys 1-8 classic 1st-gen funk breaks and Keys 9-16 canonical 2nd-gen jungle breaks.
+
+Before downloading any third-party breaks, generate the requested pack's manifest and readable `SAMPLES.md`:
 
 ```sh
-python3 tools/breakage_bank.py manifest -o work/breaks_manifest.json --doc work/SAMPLES.md
+python3 tools/breakage_bank.py manifest --pack classic -o work/breaks_manifest.json --doc work/SAMPLES.md
+# or --pack gen2, or --pack hybrid
+# list all packs at any time:
+python3 tools/breakage_bank.py list-packs
 ```
 
-Show the user the 16-slot list (white keys `1..16`, defaulting to 16 classic breaks from `https://rhythm-lab.com/breakbeats/` with Skull Snaps in slot 13) and ask explicitly:
+Show the user the 16-slot list (white keys `1..16`) and ask explicitly:
 
-1. **Approval prompt:** *"Would you like to download these free breaks from rhythm-lab.com for your own personal use, or build from your own break files?"*
+1. **Pack & approval prompt:** *"Which pack would you like (`classic`, `gen2`, or `hybrid`), and would you like to download these free breaks for your own personal use, or build from your own break files?"*
 2. **Custom replacement offer:** *"Would you like to replace any slot(s) 1..16 with your own breaks?"*
 
-Never download files from `rhythm-lab.com` without an explicit yes from the user.
+Never download third-party break files without an explicit yes from the user.
 
 ### Step 2: Guide the User on Custom Break Lengths & Slicing
 When the user supplies their own audio files (WAV, MP3, AIFF, FLAC, M4A), give them clear guidance and help slice cleanly:
