@@ -17,6 +17,7 @@ void app_tick(void);
 int app_sysex(const uint8_t *p, uint32_t n);
 #define APP_USB_CMD                      /* app_usb_cmd: break-bank upload over USB-MIDI (tools/breakage_bank.py) */
 void app_usb_cmd(const uint8_t *d, uint32_t n);
+#define APP_WEB                          /* app/web.c: the browser emulator loads a break bank (app/web/emu/app.js) */
 
 enum { OBJ_PANEL, OBJ_BLE, OBJ_STATE, OBJ_SLOT0, OBJ_NOBJ = OBJ_SLOT0 + 8 };   /* platform calibration/BLE records,
                                                     * saved settings (app.c pre_keep), and 8 PRESET slots (slot_*) */

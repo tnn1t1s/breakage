@@ -1,0 +1,8 @@
+{
+  "what": "A four-part jungle and drum and bass groovebox. Breaks on the white keys with 11 slice variations each on the black keys, plus bass, dub chord stabs and SFX, each with 16 patterns. A mixer, delay, reverbs and a master chain. Tap to switch on the bar, eight scenes, internal or USB MIDI clock.",
+  "kinds": ["groove"],
+  "play": "https://tnn1t1s.github.io/breakage/emu/",
+  "image": "app/site/img/home.png",
+  "color": "#AFA6EC",
+  "sounds": "own"
+}
