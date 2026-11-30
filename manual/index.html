@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manual · BREAKAGE</title>
+<meta name="description" content="The manual for BREAKAGE, a firmware for the M-VAVE FM-1.">
+<style>
+/* paper and ink: warm white paper, ink-blue type, vermilion for what is played, mustard for asides; a shade of the
+   paper for code and callouts (CTL-1's; a firmware may restyle its site) */
+:root {
+  --paper: #fbf8f1; --sheet: #efe9dc; --rule: #ddd4c2; --ink: #1e2b5a; --muted: #5d6585;
+  --hot: #e5482e; --hot-t: #f8d3c9; --cool: #d9a21b; --cool-t: #f5e4b8;
+  --hot-ink: #c23a22;                                 /* the vermilion as text: 4.5:1 on the paper */
+  color-scheme: light;
+}
+body {
+  background: var(--paper); color: var(--ink); margin: 0;
+  font: 400 17px/1.6 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  padding-inline: 16px; padding-block: 32px 64px;
+}
+main { max-width: 46rem; margin: 0 auto; }
+.page > .site { max-width: 46rem; margin-inline: auto; }
+main:focus { outline: none; }
+h1, h2, h3 { font-family: inherit; text-wrap: balance; line-height: 1.2; }
+h1 { font-size: 2.2rem; font-weight: 700; margin: 0 0 .4rem; letter-spacing: .02em; }
+h2 { font-size: 1.3rem; font-weight: 700; margin: 3rem 0 .8rem; padding-top: .8rem; border-top: 2px solid var(--ink); }
+h2 .num { color: var(--hot); margin-right: .5em; font-variant-numeric: tabular-nums; }
+h3 { font-size: 1.1rem; font-weight: 700; margin: 2rem 0 .5rem; }
+p, li { max-width: 65ch; }
+p { margin: 0 0 1rem; }
+ul, ol { padding-left: 1.3rem; margin: 0 0 1rem; }
+li { margin: .2rem 0; }
+li::marker { color: var(--hot); }
+strong { font-weight: 700; }
+a { color: var(--ink); text-decoration-color: var(--hot); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+a:hover { background: var(--hot-t); }
+:focus-visible { outline: 3px solid var(--hot-ink); outline-offset: 2px; }
+.skip { position: absolute; left: 16px; top: -100px; background: var(--ink); color: var(--paper); padding: 8px 14px; border-radius: 0 0 6px 6px; z-index: 1; }
+.skip:focus { top: 0; }
+code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .86em; }
+code { background: var(--sheet); padding: .08em .35em; border-radius: 3px; }
+pre { background: var(--sheet); border-radius: 6px; padding: 14px 16px; overflow-x: auto; line-height: 1.45; margin: 0 0 1.2rem; }
+pre code { background: none; padding: 0; font-size: inherit; }
+hr { display: none; }
+.table { overflow-x: auto; margin: 0 0 1.3rem; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .7rem .45rem 0; border-bottom: 1px solid var(--rule); }
+th { font-weight: 700; text-transform: uppercase; letter-spacing: .06em; font-size: .78rem; color: var(--muted); border-bottom: 2px solid var(--ink); }
+td:first-child { white-space: nowrap; }
+.lede { margin-bottom: 1.6rem; }
+.status { background: var(--sheet); border-radius: 6px; padding: 12px 16px; }
+.status p { margin: 0; }
+.site { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1.2rem; margin: 0 0 1.6rem; padding-bottom: .5rem; border-bottom: 2px solid var(--ink); }
+.site .home { font-size: 1.1rem; font-weight: 700; letter-spacing: .04em; color: var(--ink); text-decoration: none; }
+.site .home:hover { color: var(--hot-ink); background: none; }
+.site nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .92rem; }
+.site nav a { color: var(--ink); text-underline-offset: 3px; }
+.site nav a[aria-current] { text-decoration: none; color: var(--hot-ink); }
+a.home { color: inherit; text-decoration: none; }
+a.home:hover { background: none; color: var(--hot-ink); }
+main > a.home { display: inline-block; font-size: .9rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 .4rem; }
+.callout { border-left: 4px solid var(--cool); background: var(--cool-t); padding: 10px 16px; margin: 0 0 1.2rem; max-width: 65ch; border-radius: 0 6px 6px 0; }
+.callout p { margin: 0; }
+details { background: var(--sheet); border-radius: 6px; padding: 0 16px; margin: 0 0 1.2rem; }
+details > summary { cursor: pointer; padding: 10px 0; }
+details[open] > summary { margin-bottom: .4rem; }
+details > :last-child { margin-bottom: 1rem; }
+.swatch { display: inline-block; width: .7em; height: .7em; margin-right: .4em; vertical-align: .02em; }
+nav.contents ol { columns: 2 14rem; column-gap: 2rem; padding-left: 1.3rem; }
+.figs { display: flex; flex-wrap: wrap; gap: 20px; margin: .4rem 0 1.6rem; }
+figure { margin: 0; flex: 0 1 auto; }
+figure img { display: block; max-width: 100%; height: auto; }
+figure.shot img { width: 300px; image-rendering: pixelated; border-radius: 4px; box-shadow: 0 0 0 1px var(--rule); }
+figure.wide { flex-basis: 100%; }
+figure.wide img { width: 100%; }
+figcaption { color: var(--muted); font-size: .88rem; margin-top: .4rem; max-width: 300px; }
+figure.wide figcaption { max-width: none; }
+nav.contents li { break-inside: avoid; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="page">
+<header class="site"><a class="home" href="../">BREAKAGE</a><nav><a href="../emu/">Emulator</a><a href="../install/">Install</a><a href="../manual/" aria-current="page">Manual</a><a href="https://github.com/tnn1t1s/breakage">Source</a></nav></header>
+<main id="content" tabindex="-1"><h1>Manual</h1>
+<p class="lede">Breakage is free firmware for the M-VAVE FM-1. It turns the FM-1 into a four-part jungle groovebox: two breaks, a bass line, SFX and pads, all locked to one clock, with a mixer, effects and an LFO. It is released under the MPL-2.0 licence.</p>
+<hr>
+<nav class="contents" aria-label="Contents"><h2 id="contents">Contents</h2>
+<ol><li><a href="#what-it-is">What it is</a></li><li><a href="#install">Install</a></li><li><a href="#first-sound-in-one-minute">First sound in one minute</a></li><li><a href="#the-layout">The layout</a></li><li><a href="#the-pages">The pages</a></li><li><a href="#playing-live">Playing live</a></li><li><a href="#clock-and-midi">Clock and MIDI</a></li><li><a href="#own-breaks">Own breaks</a></li><li><a href="#presets-over-usb">Presets over USB</a></li><li><a href="#troubleshooting">Troubleshooting</a></li><li><a href="#credits">Credits</a></li></ol>
+</nav>
+<hr>
+<h2 id="what-it-is">What it is</h2>
+<p>Breakage keeps 16 one-bar breaks in the FM-1's flash. The white keys pick them. The black keys pick a variation of the break playing: its 16 slices in another order. Where the break plays is worked out from the clock on every sample, so a bar of clock is always one pass of the break. It does not drift.</p>
+<p>There are five parts, each with its own keys and its own strip on the mixer:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: What it is (Part, What it plays)"><table><thead><tr><th>Part</th><th>What it plays</th></tr></thead><tbody><tr><td>Break 1</td><td>The main break: 16 breaks on the white keys, 11 variations on the black keys.</td></tr><tr><td>Break 2</td><td>A second break on top, from the same 16. It rests until you pick one.</td></tr><tr><td>Bass</td><td>16 two-bar bass lines on the white keys, 11 variants of each on the black keys.</td></tr><tr><td>SFX</td><td>16 jungle sound effects (wheel up, dub siren, air horn, rewind and more) as two-bar patterns, with variations.</td></tr><tr><td>Pads</td><td>16 two-bar chord patterns (dub offbeat, bukem, rave and more), with variations.</td></tr></tbody></table></div>
+<p>The parts feed a delay, a reverb and a mod effect (chorus, phaser or lofi), then a master section with a compressor, a pump, tone controls and a limiter. One LFO, locked to the clock, can sweep a filter on the bass or on the breaks.</p>
+<p>Breakage keeps your settings by itself, and has 8 scene slots for whole setups you can load on the bar.</p>
+<hr>
+<h2 id="install">Install</h2>
+<p><strong>Try it first.</strong> The <a href="../emu/">emulator</a> runs the same firmware in your browser, with sound. You can play it with the mouse and drop your own loops on it (see <a href="#own-breaks">Own breaks</a>).</p>
+<p><strong>Install from the browser.</strong> Use Chrome or Edge on a computer.</p>
+<ol><li>Connect the FM-1 to the computer with a USB data cable, directly, not through a hub.</li><li>Open the <a href="../install/">installer</a> and press Install.</li><li>The browser asks once to allow MIDI. Allow it.</li><li>Wait until the page says Done. The FM-1's screen shows UPDATING and a bar, or stays dark. It can take several minutes. Don't unplug the cable or switch the FM-1 off before then.</li></ol>
+<p>Installing can lose the settings and scenes Breakage has saved, so back them up first if you want to keep them (see <a href="#presets-over-usb">Presets over USB</a>). A break bank you have uploaded stays in its own part of the flash and survives firmware updates.</p>
+<p>The installer also offers m-bootloader, an open bootloader by Julius Vitkauskas. It is optional. The installer page explains what it does.</p>
+<p><strong>Install from a terminal.</strong> With a copy of the Breakage repository and <code>uv</code>:</p>
+<pre tabindex="0" role="region" aria-label="Command: Install"><code>uv run --with mido --with python-rtmidi python base/tools/fm1_install.py breakage-VERSION.fwsc</code></pre>
+<p><strong>Back to the official firmware.</strong> The installer page has a section called "Back to the stock firmware":</p>
+<ol><li>Download M-VAVE's FM-1 firmware from the link in that section.</li><li>Choose the file you downloaded.</li><li>Connect the FM-1 by USB and press "Install the stock firmware".</li></ol>
+<p>M-VAVE's own updater, M-UPGRADE, also works. What Breakage saved may be lost. If an FM-1 doesn't start at all, the installer page links to felucca-bsp's recovery tools.</p>
+<hr>
+<h2 id="first-sound-in-one-minute">First sound in one minute</h2>
+<ol><li>Install Breakage and switch the FM-1 on. You see the home page.</li><li>Turn MASTER up.</li><li>Press PLAY. Break 1 plays the break on white key 1, with bass line 1, at 168 BPM.</li><li>Tap another white key. The new break comes in at the next bar line.</li><li>Tap a black key. A variation of the break comes in at the next bar line. Tap it again to go back to the original.</li><li>Turn K1 to change the tempo, from 40 to 250 BPM.</li><li>Press PLAY again to stop.</li></ol>
+<p>If the break names read "synth 1" to "synth 16", no break bank is loaded. The firmware makes simple drum patterns of its own until you load one (see <a href="#own-breaks">Own breaks</a>).</p>
+<hr>
+<h2 id="the-layout">The layout</h2>
+<p>The FM-1 has 27 keys (16 white, 11 black), four knobs under the screen (K1 to K4), three encoders on the left (SELECT, ALGORITHM, PRESET), the MASTER knob and 14 buttons. The four boxes at the bottom of the screen are what K1 to K4 do on the page showing.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: The layout (Control, What it does)"><table><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody><tr><td>White keys 1 to 16</td><td>The patterns of the part on screen: breaks, bass lines, SFX or pads. On home, FX, LFO and GLO, they pick Break 1's breaks. On MIX, keys 1 to 5 mute the strips. On the scenes page, keys 1 to 8 load scenes. On PITCH, they pick steps.</td></tr><tr><td>Black keys 1 to 11</td><td>The variations of the part on screen.</td></tr><tr><td>K1 to K4</td><td>The four values at the bottom of the screen.</td></tr><tr><td>MASTER</td><td>The volume.</td></tr><tr><td>SELECT</td><td>In Pads: the pad sound. In LFO: an LFO preset. On REVERB: the reverb type. On MOD: chorus, phaser or lofi. On MIX: right shows strips 2 to 5, left strips 1 to 4. On PITCH: shows bar 1 or bar 2.</td></tr><tr><td>ALGORITHM</td><td>The pages within the section, round and back to its first page.</td></tr><tr><td>PRESET</td><td>Picks a scene slot, from any page, and opens the scenes page. It loads nothing by itself.</td></tr><tr><td>EDIT</td><td>The parts in turn: Break 1, Break 2, Bass, SFX, Pads, Mix, then Break 1 again. From any other page it opens Break 1.</td></tr><tr><td>ARP</td><td>Break 2. Press again for home.</td></tr><tr><td>FX, LFO, GLO</td><td>Open that section. Press again for home.</td></tr><tr><td>HOME</td><td>The home page.</td></tr><tr><td>ENV</td><td>The part's time or envelope page. Press again to go back.</td></tr><tr><td>SAVE</td><td>The scenes page. Press again to go back.</td></tr><tr><td>SEL</td><td>Hold it and turn a knob for fine steps.</td></tr><tr><td>PLAY</td><td>Starts and stops the internal clock, from bar 1.</td></tr><tr><td>OCT- and OCT+</td><td>The pitch or octave of the part on screen (see each page). Both together: back to 0.</td></tr><tr><td>SEQ, REC</td><td>Nothing in Breakage.</td></tr></tbody></table></div>
+<p>A button glows when it does something on the page showing.</p>
+<h3 id="combinations">Combinations</h3>
+<div class="table" tabindex="0" role="region" aria-label="Table: Combinations (Hold, And, What happens)"><table><thead><tr><th>Hold</th><th>And</th><th>What happens</th></tr></thead><tbody><tr><td>OCT-</td><td>Tap a key</td><td>Adds the key to the part's set, or takes it out, without clearing the others. OCT- then doesn't change the octave when you let go.</td></tr><tr><td>SAVE</td><td>White key 1 to 8</td><td>Stores the current setup in that scene slot.</td></tr><tr><td>SAVE</td><td>Nothing, for a second</td><td>Stores the current setup in the slot picked.</td></tr><tr><td>SEL</td><td>Turn a knob</td><td>Fine steps.</td></tr><tr><td>HOME</td><td>Half a second</td><td>Shows the controls of the page you came from, until you let go.</td></tr><tr><td>OCT- and OCT+</td><td>A second, on PITCH</td><td>Clears the bar shown.</td></tr><tr><td>HOME</td><td>While switching on</td><td>Starts with the factory settings instead of the kept ones.</td></tr></tbody></table></div>
+<hr>
+<h2 id="the-pages">The pages</h2>
+<p>Each part's section opens on a view of what it plays. The knobs there work its first page. Turn ALGORITHM for the other pages. Levels run from -30 dB to +6 dB; turn below -30 dB for OFF. Sends and amounts run from 0 to 100.</p>
+<h3 id="home">Home</h3>
+<div class="figs"><figure class="shot"><img src="../img/home.png" alt="The home page: 168 BPM on the internal clock at bar 1 beat 2, break 1 AMEN BROTHER as a waveform, the five part tiles, and the knobs TEMPO, BASS, BRK2 and BRK1" loading="lazy"><figcaption>Home</figcaption></figure></div>
+<p>The top line shows the tempo, INT or SYNC, and the bar and beat. Under it, Break 1's name and waveform, with the slice playing lit. A badge on the right shows, in this order of priority: the break coming in next, the break on Break 2, where the LFO is routed, the variation playing, or SLICE.</p>
+<p>The five tiles are B1, B2, BAS, SFX and PAD, in the mixer's order. Each shows a level meter, the pattern playing (P and its number, with + when several keys are set) and a dot when a variation plays. A tile shows REST when no key is set, MUTE when muted on MIX, and OFF when its level is off.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Home (Knob, What it does)"><table><thead><tr><th>Knob</th><th>What it does</th></tr></thead><tbody><tr><td>K1 TEMPO</td><td>The internal clock's tempo, 40 to 250 BPM. On SYNC it shows SYNC and the tempo comes from the DAW.</td></tr><tr><td>K2 BASS</td><td>The bass level.</td></tr><tr><td>K3 BRK2</td><td>Break 2's level.</td></tr><tr><td>K4 BRK1</td><td>Break 1's level.</td></tr></tbody></table></div>
+<p>The keys play Break 1. PRESET picks a scene slot and opens the scenes page.</p>
+<h3 id="break-1-and-break-2">Break 1 and Break 2</h3>
+<div class="figs"><figure class="shot"><img src="../img/break.png" alt="The BREAK 1 page: HPF OFF, TIGHT 100%, PITCH 0 ST, PAN C" loading="lazy"><figcaption>BREAK 1</figcaption></figure></div>
+<p>EDIT from home opens BREAK 1. EDIT again, or ARP from anywhere, opens BREAK 2. Both have the same first page:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Break 1 and Break 2 (Knob, Range, What it does)"><table><thead><tr><th>Knob</th><th>Range</th><th>What it does</th></tr></thead><tbody><tr><td>K1 HPF</td><td>OFF, up to 4 kHz</td><td>A high-pass filter on the break.</td></tr><tr><td>K2 TIGHT</td><td>20 to 100%</td><td>Shortens each 16th slice. At 100% each slice plays in full.</td></tr><tr><td>K3 PITCH</td><td>-12 to +12 ST</td><td>The whole break's pitch, in semitones.</td></tr><tr><td>K4 PAN</td><td>L100 to R100</td><td>Where the break sits in the stereo field.</td></tr></tbody></table></div>
+<p>OCT- and OCT+ move PITCH by 12 semitones. Break 2 starts with its HPF at 320 Hz, TIGHT at 80% and PAN at R15, so it sits above Break 1 without doubling its kick.</p>
+<h3 id="break-time">Break time</h3>
+<div class="figs"><figure class="shot"><img src="../img/break-time.png" alt="The BREAK 1 TIME page: FIT SLICE, BARS 2 bars, NUDGE +1 ms, XFADE 2 ms" loading="lazy"><figcaption>BREAK 1 TIME</figcaption></figure></div>
+<p>ENV opens it from the break's view, or turn ALGORITHM. Break 2 has its own, BREAK 2 TIME.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Break time (Knob, Range, What it does)"><table><thead><tr><th>Knob</th><th>Range</th><th>What it does</th></tr></thead><tbody><tr><td>K1 FIT</td><td>VARI, SLICE</td><td>VARI plays the break faster or slower to fit the tempo, so it also goes higher or lower, as an Akai sampler does. SLICE plays its 16 slices each on its own 16th at the break's own pitch: too slow leaves gaps, too fast cuts the slices short.</td></tr><tr><td>K2 BARS</td><td>1/2 bar, 1 bar, 2 bars</td><td>How long one pass of the break takes.</td></tr><tr><td>K3 NUDGE</td><td>-20 to +20 ms</td><td>Plays the break earlier or later against the clock.</td></tr><tr><td>K4 XFADE</td><td>0 to 20 ms</td><td>Fades out the end of the loop.</td></tr></tbody></table></div>
+<h3 id="pitch">Pitch</h3>
+<div class="figs"><figure class="shot"><img src="../img/pitch.png" alt="The PITCH page: bar 1, step 14 at -2 semitones, the bar at -2" loading="lazy"><figcaption>PITCH</figcaption></figure></div>
+<p>Break 1 only. The third page of BREAK 1. It holds a pitch for each of the 16 steps of the break, for two bars. Bar 1's steps play on one bar, bar 2's on the next, and so on. All at 0, the break plays as it would without it.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Pitch (Control, What it does)"><table><thead><tr><th>Control</th><th>What it does</th></tr></thead><tbody><tr><td>White keys</td><td>Pick a step. Hold several to change them together.</td></tr><tr><td>K1 STEP</td><td>The step's pitch, -12 to +12 semitones.</td></tr><tr><td>K2 BAR</td><td>The whole bar's pitch, -12 to +12 semitones, added to every step.</td></tr><tr><td>K3 MODE</td><td>S950, the way an Akai S950 sampler repitches, or CLEAN, with cubic interpolation.</td></tr><tr><td>K4 TAIL</td><td>For a step pitched up: CUT ends it at the end of its slice, leaving a gap; RUN reads on into the next slice.</td></tr><tr><td>SELECT</td><td>Shows bar 1 or bar 2.</td></tr><tr><td>OCT- and OCT+</td><td>The step's pitch down or up 12. Both: 0. Both held for a second with no step held: the bar shown cleared.</td></tr></tbody></table></div>
+<p>The keys light where a step is pitched. The one picked blinks, and the one playing glows.</p>
+<h3 id="bass">Bass</h3>
+<div class="figs"><figure class="shot"><img src="../img/bass.png" alt="The BASS FILTER page on the reese sound: CUT 337, REZ 2.1, ENV 300, DECAY 77 ms" loading="lazy"><figcaption>BASS FILTER</figcaption></figure></div>
+<p>The white keys pick one of 16 bass lines, the black keys its variants. Lines are two bars long, so a new one comes in every other bar line. Each line has its own sound, one of 8: 808, reese, foghorn, fm, womp, wobble, sub and neuro. The knobs edit the sound of the line playing, live.</p>
+<p>The view, BASS LINE, shows the line's steps. Its knobs work the BASS FILTER page. ENV opens BASS FILTER too.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Bass (Page, K1, K2, K3, K4)"><table><thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead><tbody><tr><td>BASS FILTER</td><td>CUT, 40 Hz to 9 kHz</td><td>REZ, 0.5 to 12</td><td>ENV, -2000 to +4000 Hz</td><td>DECAY, 5 to 1500 ms</td></tr><tr><td>BASS MOTION</td><td>LFO, OFF or 2 BAR to 1/32, 3CYCLE, 3CYC 2B</td><td>DEPTH, 0 to 4000 Hz</td><td>DRIVE, 1 to 10</td><td>SUB, 0 to 100</td></tr></tbody></table></div>
+<p>OCT- and OCT+ move the bass line an octave, from -1 to +1.</p>
+<h3 id="pads">Pads</h3>
+<div class="figs"><figure class="shot"><img src="../img/pads.png" alt="The PADS view: the dub stab sound, the dub offbeat pattern, F MIN9" loading="lazy"><figcaption>PADS</figcaption></figure></div>
+<p>Chord stabs and pads. The white keys pick one of 16 two-bar chord patterns, the black keys their variations. SELECT picks one of 6 sounds: dub stab, analog, rave, deep pad, glass and hollow. ENV opens PAD ENV.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Pads (Page, K1, K2, K3, K4)"><table><thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead><tbody><tr><td>PADS (the view)</td><td>CUT, 60 Hz to 12 kHz</td><td>DRIVE, 1 to 10</td><td>RELEASE, 20 to 4000 ms</td><td>LFO depth, OFF to 6 octaves</td></tr><tr><td>PAD OSC</td><td>WAVES, pairs from SAW SAW to SIN SQR</td><td>SYNC, OFF to 8x</td><td>SUB, 0 to 100</td><td>DRIFT, 0 to 40 cents</td></tr><tr><td>PAD FILTER</td><td>CUT, 60 Hz to 12 kHz</td><td>REZ, 0.5 to 12</td><td>ENV, OFF to 6 octaves</td><td>DECAY, 10 to 3000 ms</td></tr><tr><td>PAD ENV</td><td>ATTACK, 1 to 2000 ms</td><td>DECAY, 20 to 4000 ms</td><td>SUSTAIN, 0 to 100</td><td>RELEASE, 20 to 4000 ms</td></tr><tr><td>PAD MOTION</td><td>NOTCH, OFF or 100 Hz to 8 kHz</td><td>NOISE, OFF to 3 octaves</td><td>RATE, 0.1 to 12</td><td>VEL, 0 to 100</td></tr><tr><td>PAD LFO</td><td>WAVE: sine, tri, saw up, saw down, square, random</td><td>RATE, 4 BAR to 1/16</td><td>DEPTH, OFF to 6 octaves</td><td>RESTART, BAR or CHORD</td></tr></tbody></table></div>
+<p>OCT- and OCT+ move the pads an octave, from -2 to +1.</p>
+<h3 id="sfx">SFX</h3>
+<div class="figs"><figure class="shot"><img src="../img/sfx.png" alt="The SFX view on LASER: CUT 5.0k, PITCH 0 ST, DELAY 55, SWEEP -36 ST" loading="lazy"><figcaption>SFX</figcaption></figure></div>
+<p>The white keys pick one of 16 effects, each a two-bar pattern: wheel up, dub siren, wail, yelp, laser, pew, riser, bomb drop, air horn, alarm, bleeps, rewind, vinyl, gunshot, ufo and sonar. The black keys pick variations. The knobs edit the sound of the effect playing. SFX has its own compressor and its own delay, apart from the shared effects. ENV opens SFX ENV.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: SFX (Page, K1, K2, K3, K4)"><table><thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead><tbody><tr><td>SFX (the view)</td><td>CUT, 60 Hz to 9 kHz</td><td>PITCH, -24 to +24 ST</td><td>DELAY, its own delay's mix, 0 to 100</td><td>SWEEP, -48 to +48 ST</td></tr><tr><td>SFX OSC</td><td>SHAPE, TRI to SAW to PULSE</td><td>TUNE, -24 to +48 ST</td><td>NOISE, 0 to 100</td><td>CRACKLE, 0 to 100</td></tr><tr><td>SFX MOTION</td><td>WAVE: sqr lo-hi, sine, tri, saw up, saw down, random</td><td>RATE, 0.1 to 30</td><td>DEPTH, 0 to 24 ST</td><td>SWEEP, -48 to +48 ST</td></tr><tr><td>SFX TONE</td><td>CUT, 60 Hz to 9 kHz</td><td>REZ, 0.5 to 10</td><td>DRIVE, 1 to 10</td><td>TILT, -100 to +100</td></tr><tr><td>SFX ENV</td><td>ATTACK, 0.5 to 2000 ms</td><td>RELEASE, 10 to 4000 ms</td><td>F ENV, OFF to 6 octaves</td><td>F DECAY, 10 to 3000 ms</td></tr><tr><td>SFX COMP</td><td>THRESH, -40 to 0 dB</td><td>RATIO, 1:1 to 20:1</td><td>ATTACK, 0.1 to 100 ms</td><td>RELEASE, 10 to 1000 ms</td></tr><tr><td>SFX DELAY</td><td>TIME, 1/32 to 1/4</td><td>REPEATS, 0 to 100</td><td>TONE</td><td>MIX, 0 to 100</td></tr></tbody></table></div>
+<p>OCT- and OCT+ move PITCH by 12 semitones, within -24 to +24.</p>
+<h3 id="mix">Mix</h3>
+<div class="figs"><figure class="shot"><img src="../img/mix.png" alt="The MIX DELAY page: the delay sends of the five strips" loading="lazy"><figcaption>MIX DELAY</figcaption></figure></div>
+<p>Five strips, in this order: BRK1, BRK2, BASS, SFX, PADS. The four knobs work four strips at a time: turn SELECT right for strips 2 to 5, left for strips 1 to 4. White keys 1 to 5 mute and unmute the five strips. A key is lit while its strip is heard. A muted strip's sends go quiet too.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Mix (Page, What K1 to K4 set)"><table><thead><tr><th>Page</th><th>What K1 to K4 set</th></tr></thead><tbody><tr><td>MIX</td><td>Each strip's level.</td></tr><tr><td>MIX DELAY</td><td>Each strip's send to the delay, 0 to 100.</td></tr><tr><td>MIX REVERB</td><td>Each strip's send to the reverb, 0 to 100.</td></tr><tr><td>MIX MOD</td><td>Each strip's send to the mod effect, 0 to 100.</td></tr></tbody></table></div>
+<h3 id="fx-master-tone-delay-reverb-and-mod">FX: master, tone, delay, reverb and mod</h3>
+<div class="figs"><figure class="shot"><img src="../img/master.png" alt="The MASTER page: COMP 31, PUMP 5.7 dB, REL 72 ms, LEVEL -1.4 dB" loading="lazy"><figcaption>MASTER</figcaption></figure><figure class="shot"><img src="../img/reverb.png" alt="The REVERB page on STUDIO M: SIZE 93, DECAY 58, TONE 53, DAMP 9" loading="lazy"><figcaption>REVERB</figcaption></figure></div>
+<p>FX opens the effects. The first page, FX, shows the effects at work. Its knobs work MASTER. Turn ALGORITHM for the other pages.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: FX: master, tone, delay, reverb and mod (Page, K1, K2, K3, K4)"><table><thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead><tbody><tr><td>MASTER</td><td>COMP, 0 to 100</td><td>PUMP, OFF to 24 dB</td><td>RELEASE, the pump's release</td><td>LEVEL into the limiter, OFF to about +6 dB</td></tr><tr><td>TONE</td><td>LOW, -12 to +12 dB</td><td>MID, -12 to +12 dB</td><td>HIGH, -12 to +12 dB</td><td>TAPE, the tape colour's amount, OFF to 100</td></tr><tr><td>DELAY</td><td>TIME, 1/32 to 1/4, with dotted and triplet times</td><td>REPEATS, 0 to 100</td><td>TONE, 800 Hz to about 19 kHz</td><td>WIDTH, 0 to 100</td></tr><tr><td>REVERB</td><td>SIZE</td><td>DECAY (MOTION on plate)</td><td>TONE</td><td>DAMP</td></tr><tr><td>MOD</td><td>Four knobs that depend on the effect: see below</td><td></td><td></td><td></td></tr></tbody></table></div>
+<p>The pump ducks the bass and the pads on every beat. The delay and reverb tails are not ducked.</p>
+<p>On TONE, turning TAPE up from OFF turns the tape colour on, and turning it back to OFF turns it off. On REVERB, SELECT picks one of 11 reverbs: plate, room, studio S, studio M, studio L, hall, half echo, space echo, chaos echo, one echo and lush. On MOD, SELECT picks chorus (RATE, DEPTH, FEEDBACK, WIDTH), phaser (FREQ, DEPTH, RATE, FEEDBACK) or lofi (RATE, BITS, SMOOTH, WIDTH). The reverb and mod knobs run from 0 to 100.</p>
+<h3 id="lfo">LFO</h3>
+<div class="figs"><figure class="shot"><img src="../img/lfo.png" alt="The LFO OUT page on the slow riser preset: ROUTE BRK 1, DEPTH 2.0 OCT, CUT 283, REZ 5.0" loading="lazy"><figcaption>LFO OUT</figcaption></figure></div>
+<p>One LFO in three stages, locked to the clock. Each stage has its own rate, shape and length. LFO opens it; the view shows the cycle and where it is now, and its knobs work LFO OUT. SELECT picks one of 10 presets: speed up, speed up 2, slow riser, faster still, slow down, wub to trip, triplet roll, neuro switch, end fill and half-time.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: LFO (Page, K1, K2, K3, K4)"><table><thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead><tbody><tr><td>LFO OUT</td><td>ROUTE: BASS, BRK 1, BRK 2 or DRUMS (both breaks)</td><td>DEPTH, OFF to 6 octaves</td><td>CUT, 40 Hz to 9 kHz</td><td>REZ, up to 12</td></tr><tr><td>STAGE 1, 2, 3</td><td>RATE, 2 BAR to 1/32</td><td>SHAPE: sine, tri, square, saw up, saw down</td><td>LENGTH, 1 to 32 sixteenths</td><td>SPAN: AS SET or 2 BARS</td></tr></tbody></table></div>
+<p>On the bass, the LFO moves the bass sound's own filter, and CUT and REZ are that sound's. On a break, it moves a low-pass filter of its own, from CUT up DEPTH octaves.</p>
+<h3 id="scenes">Scenes</h3>
+<div class="figs"><figure class="shot"><img src="../img/scenes.png" alt="The scenes page: slot 3 just stored, slots 1 to 8 below" loading="lazy"><figcaption>The scenes page (PRESET)</figcaption></figure></div>
+<p>Eight slots, each holding a whole setup: every part's keys, levels, sends and mutes, the sounds as you edited them, the effects, the master, the LFO, the break settings and the tempo. The break bank is not part of a scene.</p>
+<p>SAVE opens the page, titled PRESET. Turning PRESET opens it too. Press SAVE again, HOME or another section's button to go back.</p>
+<ul><li><strong>Load:</strong> press white key 1 to 8. Turning PRESET only picks a slot; it loads nothing. Stopped, it loads at once. Playing, it loads at the next bar line set by LOAD on the GLO page (every 1, 2 or 4 bars). The screen counts down to it.</li><li><strong>Store:</strong> hold SAVE and press white key 1 to 8, from any page. Or hold SAVE alone for a second to store in the slot picked. While playing, the scene is taken at once and written when the clock stops, because writing to flash interrupts the sound for a moment. The screen says STORES AT STOP.</li></ul>
+<p>The keys show which slots hold a scene. The one playing blinks, and one waiting to load blinks fast. An empty slot says EMPTY. If a setup is too large to store, the screen says TOO MANY CHANGES.</p>
+<h3 id="clock-glo">Clock (GLO)</h3>
+<div class="figs"><figure class="shot"><img src="../img/clock.png" alt="The GLOBAL page: 168 BPM, internal clock, presets load at 2 bars" loading="lazy"><figcaption>GLOBAL</figcaption></figure></div>
+<p>GLO opens two pages.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table: Clock (GLO) (Page, K1, K2, K3, K4)"><table><thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead><tbody><tr><td>GLOBAL</td><td>CLOCK: INT or SYNC</td><td>TEMPO, 40 to 250 BPM (INT only)</td><td>LOAD: 1 BAR, 2 BARS or 4 BARS, when scenes load</td><td>Nothing</td></tr><tr><td>SYSTEM</td><td>FACTORY: turn right to arm</td><td>CPU, shown only</td><td>XRUNS, shown only</td><td>CONFIRM: turn while armed</td></tr></tbody></table></div>
+<p>To go back to the factory settings, open SYSTEM, turn K1 right so it reads ARMED, then turn K4. Leaving the page disarms it. Your scenes stay.</p>
+<h3 id="settings-kept">Settings kept</h3>
+<p>Breakage keeps every setting in its flash by itself, a few seconds after the clock stops, if anything changed. At the next power-on it comes back as you left it. Hold HOME while switching on to start with the factory settings instead.</p>
+<hr>
+<h2 id="playing-live">Playing live</h2>
+<p><strong>Tap to switch on the bar.</strong> Tap a white key and that pattern alone plays from the next bar line. The key blinks while it plays. While the clock is stopped, the change happens at once. Breaks switch on any bar line. The bass, pads and SFX play two-bar lines, so they switch every other bar line.</p>
+<p><strong>Hold to chain.</strong> Hold one key and press others in the same row. All of them are now set. At each bar line the part moves to the next set key, left to right, and round again. Two keys go back and forth. The next single tap replaces the chain with that one key.</p>
+<p><strong>Add or take out one key.</strong> Hold OCT- and tap a key. It joins the chain, or leaves it, and the rest stay.</p>
+<p><strong>Clear a part.</strong> Tap the only lit key again. When you let go, no key is set and the part rests. The bass, pads and SFX go silent at once. A break stops at the next bar line.</p>
+<p><strong>Variations.</strong> The black keys work the same way for variations. With no black key set, the part plays its original.</p>
+<p><strong>Break 2.</strong> Press ARP to reach Break 2 in one press, pick a break, and set its level on home with K3. Press ARP again for home.</p>
+<p><strong>Mutes and levels.</strong> On MIX, white keys 1 to 5 mute and unmute the strips at once. On home, K2 to K4 set the bass and the two breaks.</p>
+<p><strong>Scenes.</strong> Store a setup in a slot, build another, then load the first back on the bar (see <a href="#scenes">Scenes</a>). Set LOAD on GLO to 2 or 4 bars to land changes on a phrase.</p>
+<hr>
+<h2 id="clock-and-midi">Clock and MIDI</h2>
+<p>Breakage runs on one clock, either its own or your DAW's. Choose with K1 CLOCK on the GLO page. It starts on the internal clock at power-on.</p>
+<p><strong>Internal (INT).</strong> The tempo is K1 on home, or K2 on GLO, from 40 to 250 BPM. It starts at 168 BPM. PLAY starts from bar 1 and stops. Incoming MIDI clock is ignored.</p>
+<p><strong>SYNC.</strong> Breakage follows MIDI clock, 24 ticks a beat, from USB. The platform also reads the FM-1's TRS MIDI input. It responds to:</p>
+<ul><li><strong>Clock:</strong> sets the tempo. Big changes are taken at once, small ones smoothed.</li><li><strong>Start:</strong> the next clock tick is bar 1, beat 1.</li><li><strong>Stop:</strong> stops.</li><li><strong>Continue:</strong> goes on from where it stopped.</li><li><strong>No clock for half a second:</strong> treated as a Stop.</li></ul>
+<p>On SYNC, PLAY says THE DAW STARTS and the tempo knob says TEMPO FROM DAW. The home page shows SYNC, and NO CLK if no clock has arrived. Set your DAW to send MIDI clock to the FM-1's port, and press play in the DAW.</p>
+<p><strong>What it sends.</strong> Breakage sends no MIDI: no notes and no clock. Notes coming in are ignored. Over USB it answers the system-exclusive commands of its own tools (see <a href="#presets-over-usb">Presets over USB</a>). The FM-1 is also a USB audio device, named BREAKAGE FM-1, so you can record what it plays on the computer.</p>
+<hr>
+<h2 id="own-breaks">Own breaks</h2>
+<p>Every break is cut to one bar and fitted to 170 BPM, then divided into 16 slices for the variations and the pitch steps. Start each loop on the first beat and end it cleanly on the next first beat. A bank holds 16 breaks, one for each white key.</p>
+<h3 id="in-the-browser">In the browser</h3>
+<ol><li>Open the <a href="../emu/">emulator</a> and switch it on. It loads the demo breaks.</li><li>Drop up to 16 loops on the drop zone, or choose them. WAV, MP3 and FLAC work; AIFF works where your browser can decode it.</li><li>They go on the white keys from key 1 up. Each is cut to one bar: a loop of 2, 4 or 8 bars is detected from its length, and its first bar is used. It is then normalised and fitted to 170 BPM. Keys you didn't fill keep the breaks that were there.</li><li>Press PLAY.</li><li>Press "Download this bank (.brkb)" to save the bank. "Back to the demo breaks" puts the demo bank back.</li></ol>
+<p>Your files stay on your computer. Nothing is uploaded.</p>
+<h3 id="on-the-fm-1">On the FM-1</h3>
+<p>Use <code>tools/breakage_bank.py</code> from a copy of the Breakage repository. WAV files need nothing more. Other formats (MP3, AIFF, FLAC, M4A) need macOS's <code>afconvert</code> or <code>ffmpeg</code>.</p>
+<p>Build a bank from a folder of loops. They go on keys 1 to 16 in file name order; with fewer than 16, they repeat to fill the keys. Each break's name is its file name, up to 15 characters.</p>
+<pre tabindex="0" role="region" aria-label="Command: On the FM-1"><code>python3 tools/breakage_bank.py build ~/my-breaks -o work/my.brkb
+python3 tools/breakage_bank.py inspect work/my.brkb</code></pre>
+<p><code>inspect</code> checks the bank and lists its 16 slots. Then upload it with the FM-1 connected by USB:</p>
+<pre tabindex="0" role="region" aria-label="Command: On the FM-1"><code>uv run --with mido --with python-rtmidi python tools/breakage_bank.py push work/my.brkb</code></pre>
+<p>The FM-1 shows LOADING BREAK BANK with a percentage, then plays from the new bank. A bank you downloaded from the emulator uploads the same way. On SYNC, stop the DAW first: while its clock runs, the FM-1 refuses the upload and says STOP DAW TO LOAD BREAKS. The internal clock is stopped for you.</p>
+<p>For more control, write a JSON manifest. Each entry names a slot, a name and a file, and either how many bars the file has and which one to use, or an exact start and length in seconds:</p>
+<pre tabindex="0" role="region" aria-label="Command: On the FM-1"><code>{"slot": 5, "name": "my break", "file": "/path/to/loop.wav", "bars": 2, "bar": 1}
+{"slot": 6, "name": "from a track", "file": "/path/to/track.wav", "start_s": 12.42, "dur_s": 1.742}</code></pre>
+<p><code>python3 tools/breakage_bank.py setup</code> walks you through building a bank, including curated packs of free breaks (classic, gen2, hybrid). It asks before it downloads anything. <code>python3 tools/breakage_bank.py list-packs</code> lists them.</p>
+<hr>
+<h2 id="presets-over-usb">Presets over USB</h2>
+<p><code>tools/breakage_preset.py</code> saves every setting on the FM-1 to a file on your computer, and puts it back. It is the same set of settings a scene holds.</p>
+<pre tabindex="0" role="region" aria-label="Command: Presets over USB"><code>uv run --with mido --with python-rtmidi python tools/breakage_preset.py save NAME
+uv run --with mido --with python-rtmidi python tools/breakage_preset.py load NAME</code></pre>
+<p><code>save</code> writes <code>app/presets/NAME.json</code>. <code>load</code> takes a name or a path to a .json file. The FM-1 checks that the whole preset arrived and refuses it otherwise, with nothing changed. A preset from an earlier Breakage still loads in a later one.</p>
+<p><code>tools/breakage_ctl.py</code> drives the FM-1 from the terminal. Its <code>state</code> command reports the break, the knobs, the clock and more. The top of the file lists its other commands.</p>
+<pre tabindex="0" role="region" aria-label="Command: Presets over USB"><code>uv run --with mido --with python-rtmidi python tools/breakage_ctl.py state</code></pre>
+<hr>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<p><strong>No sound.</strong> Turn MASTER up. Press PLAY. On SYNC, start the DAW. On home, check that the tiles don't say OFF, MUTE or REST, and that the levels aren't off.</p>
+<p><strong>PLAY says THE DAW STARTS.</strong> The clock is on SYNC. Start your DAW, or set CLOCK to INT on the GLO page.</p>
+<p><strong>Home says NO CLK.</strong> The clock is on SYNC and no MIDI clock is arriving. Set the DAW to send clock to the FM-1, or switch to INT.</p>
+<p><strong>The breaks are called synth 1 to synth 16.</strong> No break bank is loaded. Load one (see <a href="#own-breaks">Own breaks</a>).</p>
+<p><strong>STOP DAW TO LOAD BREAKS.</strong> Stop the DAW's transport, then upload again.</p>
+<p><strong>A scene says EMPTY.</strong> Nothing is stored in that slot yet.</p>
+<p><strong>The installer doesn't find the FM-1.</strong> Use Chrome or Edge, allow MIDI when asked, use a USB data cable connected directly, and close other programs and tabs that use the FM-1's MIDI port.</p>
+<p><strong>The FM-1 doesn't start after an install.</strong> Use "Back to the stock firmware" on the installer page, or felucca-bsp's recovery tools, linked from the same page.</p>
+<p><strong>The settings are in a bad state.</strong> Hold HOME while switching on to start with the factory settings, or use FACTORY on the GLO page's SYSTEM screen.</p>
+<p><strong>The emulator refused the bank.</strong> Try other files. A file the browser can't read is skipped and named.</p>
+<p><strong>Clicks or dropouts.</strong> The SYSTEM page on GLO shows the CPU load and the count of audio dropouts (XRUNS).</p>
+<hr>
+<h2 id="credits">Credits</h2>
+<p>Breakage is built on fm1-base by Charles Vestal and felucca-bsp by Leo Kuroshita. The site's typeface is Barlow Semi Condensed, under the SIL Open Font License. Breakage is released under the MPL-2.0 licence.</p>
+<p>Breakage is not affiliated with or endorsed by M-VAVE. Installing third-party firmware is at your own risk.</p>
+</main>
+</div>
+</body>
+</html>
