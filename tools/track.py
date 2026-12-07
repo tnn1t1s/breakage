@@ -45,6 +45,9 @@ def put(ir, path, v):
             sys.exit(f"bad path {path}")
         ir.setdefault("bass", {}).setdefault(keys[1], {})[keys[2]] = v
         return
+    if len(keys) == 2 and keys[0] == "master" and keys[1] in brg1.MASTER_FIELDS:   # any master field (the DUCK
+        ir.setdefault("master", {})[keys[1]] = v                                  # page's are new to old presets)
+        return
     d = ir
     for k in keys[:-1]:
         if k not in d:
