@@ -98,6 +98,13 @@ tapkey w9
 tapkey b0
 wait 100
 expect breakvar 0
+# turning PRESET from inside another section immediately opens the PRESET slots page
+tap EDIT
+wait 100
+expect page 1
+turn PRESET 1
+wait 100
+expect page 35
 tap HOME
 wait 100
 shot p4_main.png

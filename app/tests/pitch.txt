@@ -48,7 +48,7 @@ expect bpsum 5
 spin K2 -2
 wait 100
 expect bpbar -2
-turn SELECT 1
+tap SEL
 wait 100
 expect bpeb 2
 expect bpst 0
@@ -56,7 +56,7 @@ expect bpbar 0
 spin K2 -2
 wait 100
 expect bpbar -2
-turn SELECT 1
+tap SEL
 wait 1500
 expect bpeb 1
 shot p1_pitch.png
@@ -103,7 +103,7 @@ release OCT-
 release OCT+
 wait 100
 expect bpbar 0
-turn SELECT 1
+tap SEL
 wait 100
 press OCT-
 press OCT+

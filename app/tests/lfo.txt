@@ -18,7 +18,9 @@ wav lfo_break.wav
 wait 2900
 wavstop
 shot l1_view.png
-turn SELECT 5
+press SEL
+turn PRESET 5
+release SEL
 wait 100
 expect lfopre 5
 wait 1500

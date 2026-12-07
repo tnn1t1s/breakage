@@ -6,8 +6,8 @@
  *
  * Tone's own behaviour is kept where it shapes the sound: envelopes attack linearly from where they are and decay or
  * release as Tone's "exponential" (an approach with time constant ln(t + 1) / ln(200) s, then a straight line over
- * the last 10 %); a fat stack's copies are each at -6 - 1.1 N dB, spread evenly over the detune; glide is an
- * approach with time constant glide / 2; a low-pass's Q is in dB (Web Audio's), a band-pass's linear.
+ * the last 10 %); a fat stack's copies use RMS-calibrated scaling (~0.82 / sqrt(N)), spread evenly over the detune;
+ * glide is an approach with time constant glide / 2; a low-pass's Q is in dB (Web Audio's), a band-pass's linear.
  *
  * The LFOs read the clock, not a free-running phase: tick k since bar 1 (24 a beat) and its fraction, so the
  * movement is locked to the bar (in the simulator they start with the transport: the same thing at a steady tempo).
@@ -30,9 +30,13 @@
 enum { BASS_SINE, BASS_SAW, BASS_SQUARE, BASS_FATSAW, BASS_FATSQUARE, BASS_FMSINE, BASS_FMSQUARE };
 enum { BASS_LP, BASS_BP };
 /* the LFO: off, a rate (2m 1m 2n 4n 8n 8t 16n 16t 32n), or threecycle (stages s1..s3 in 16ths) or threecycle over
- * two bars (the stages stretched in proportion to fill 32 16ths) */
+ * a span (the stages stretched in proportion to fill 2, 4, 8, 16 or 32 bars). Appended after the spans: two slower
+ * rates (4m, 8m) for the threecycle's stages only (l[]); a sound's own single-rate lfo stays BASS_2M..BASS_32N */
 enum { BASS_LFO_OFF, BASS_2M, BASS_1M, BASS_2N, BASS_4N, BASS_8N, BASS_8T, BASS_16N, BASS_16T, BASS_32N,
-       BASS_THREE, BASS_THREE_2BAR };
+       BASS_THREE, BASS_THREE_2BAR, BASS_THREE_4BAR, BASS_THREE_8BAR, BASS_THREE_16BAR, BASS_THREE_32BAR,
+       BASS_4M, BASS_8M, BASS_NLFO };
+#define BASS_IS_THREE(x) ((x) >= BASS_THREE && (x) <= BASS_THREE_32BAR)
+#define BASS_IS_RATE(x) (((x) >= BASS_2M && (x) <= BASS_32N) || (x) == BASS_4M || (x) == BASS_8M)
 enum { BASS_W_SINE, BASS_W_TRI, BASS_W_SQUARE, BASS_W_SAWUP, BASS_W_SAWDOWN };
 
 typedef struct {
@@ -68,6 +72,11 @@ typedef struct {
     float detune[BASS_FAT], fatgain;
     fx_svf_t hpf, flt;
     fx_drive_t drv;
+    fx_dc_t dc;                           /* DC blocker after asymmetric Mackie-style drive */
+    float drv_bias, drv_bias0;            /* cached drive asymmetry bias and tanh(bias) zero offset */
+    float flt_s1, flt_s2;                 /* side-channel SVF integrator states (shares flt g/r/h) */
+    float shp_lp1, shp_lp2;               /* side-channel 1-pole HPF states (keeps < 140/160 Hz mono) */
+    float ap1, ap2;                       /* 2-stage allpass states for FM/neuro stereo width */
     bass_env_t fenv, amp;
     float gain;                           /* the level, linear */
     float three[3];                       /* threecycle: each stage's gain (a 1 ms crossfade) */
@@ -86,8 +95,8 @@ typedef struct {
     volatile float shown_cut;             /* live modulated cutoff Hz (for UI visualizers) */
 } bass_t;
 
-extern const float B_PERIOD[10];
-extern const float B_INV_PERIOD[10];
+extern const float B_PERIOD[BASS_NLFO];
+extern const float B_INV_PERIOD[BASS_NLFO];
 float b_mtof(float m);
 void env_attack(bass_env_t *e, float att_s, float sus, float dec_s);
 void env_release(bass_env_t *e, float rel_s);
@@ -104,5 +113,6 @@ void bass_clock(bass_t *v, int32_t tick, float frac, float samples_per_tick);
 void bass_note(bass_t *v, int midi, uint32_t samples);
 float bass_tick(bass_t *v);
 void bass_block(bass_t *v, float *out, uint32_t n);
+void bass_block_stereo(bass_t *v, float *out_l, float *out_r, uint32_t n);
 void bass_live(bass_t *v, const bass_sound_t *s);
 float bass_lfo(const bass_t *v);          /* Hz the LFO adds to the cutoff now (for a scope) */

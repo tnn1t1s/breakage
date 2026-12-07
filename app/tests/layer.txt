@@ -107,11 +107,11 @@ expect mute 16
 tapkey w1
 wait 150
 expect mute 0
-turn SELECT 1
+tap SEL
 wait 150
 expect mixwin 1
 shot l4_mix_win1.png
-turn SELECT -1
+tap SEL
 wait 150
 expect mixwin 0
 turn ALGO 3

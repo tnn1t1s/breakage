@@ -2,11 +2,11 @@ wait 300
 tap LFO
 wait 100
 expect lfoto 0
-expect basscut 450
+expect basscut 620
 expect lfocut 400
 spin K3 12
 wait 100
-expect basscut 900
+expect basscut 1240
 expect lfocut 400
 shot c1_bass.png
 spin K1 1
@@ -15,5 +15,5 @@ expect lfoto 1
 spin K3 -12
 wait 100
 expect lfocut 200
-expect basscut 900
+expect basscut 1240
 shot c2_break.png

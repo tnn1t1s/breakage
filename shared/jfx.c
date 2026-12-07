@@ -108,6 +108,13 @@ static inline float jblep(float t, float dt, float inv_dt)
 
 /* at half the rate (JH: 22.05 kHz, the old hits' own), then up between each two */
 #define JH (FX_FS * 0.5f)
+/* Division-free C1-smooth cubic soft-clip (3 muls, 0 divides) */
+static inline float jfx_tanhf(float x)
+{
+    float u = fm_clampf(x, -1.5f, 1.5f);
+    return u - u * u * u * (4.0f / 27.0f);
+}
+
 void jfx_block(jfx_t *v, float *out, uint32_t n)
 {
     const jfx_sound_t *p = &v->p;
@@ -125,8 +132,8 @@ void jfx_block(jfx_t *v, float *out, uint32_t n)
     }
     if (k != v->c_drive) {
         v->c_drive = k;
-        v->c_kn = 1.0f / fm_tanhf(k * 0.6f);
-        v->c_kb = fm_tanhf(k * 0.08f);
+        v->c_kn = 1.0f / jfx_tanhf(k * 0.6f);
+        v->c_kb = jfx_tanhf(k * 0.08f);
     }
     if (p->att != v->c_att) {
         v->c_att = p->att;
@@ -228,10 +235,10 @@ void jfx_block(jfx_t *v, float *out, uint32_t n)
                 fs2 = fm_flush(fg * bp + lp);
                 y = lp * amp * vel;
                 /* the tube, two stages (each a little bias: its even harmonics; its DC taken off) */
-                y = fm_tanhf(k * (y + 0.08f)) - kb;
+                y = jfx_tanhf(k * (y + 0.08f)) - kb;
                 d1 += (y - d1) * 0.0014f;
                 y = (y - d1) * kn06;
-                y = fm_tanhf(1.6f * y) * 0.8f;
+                y = jfx_tanhf(1.6f * y) * 0.8f;
                 /* the tilt: under and over 900 Hz, against each other */
                 tl += (y - tl) * 0.23f;
                 y = (tl * glo + (y - tl) * ghi) * 0.6f;
@@ -347,7 +354,7 @@ void jfx_comp(jfx_comp_t *c, float *l, float *r, uint32_t n)
         c->c_ratio = c->ratio;
         c->c_thr = c->thr;
         c->c_slope = 1.0f - 1.0f / fm_maxf(c->ratio, 1.0f);
-        c->c_mk = -c->thr * c->c_slope * 0.5f;
+        c->c_mk = fm_minf(-c->thr * c->c_slope * 0.25f, 4.0f);
     }
     ka = c->c_ka; kr = c->c_kr; slope = c->c_slope; mk = c->c_mk; env = c->env;
     for (o = 0; o < n; o += JK) {         /* the level each sample; the gain each 16, moved across them */

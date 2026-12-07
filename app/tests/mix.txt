@@ -33,7 +33,7 @@ tapkey w0
 wait 100
 expect mute 2
 turn K1 -3
-turn SELECT 1
+tap SEL
 wait 100
 expect mixwin 1
 turn ALGO 1
@@ -56,3 +56,16 @@ wait 300
 expect page 0
 expect mute 2
 shot m4_main.png
+# SELECT encoder: bidirectional 10-section navigator
+turn SELECT 1
+wait 100
+expect page 1
+turn SELECT -1
+wait 100
+expect page 0
+turn SELECT -1
+wait 100
+expect page 36
+turn SELECT 1
+wait 100
+expect page 0

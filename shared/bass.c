@@ -5,8 +5,9 @@
 #define MS (FX_FS / 1000.0f)
 
 /* 16ths per LFO cycle, by rate (BASS_2M..BASS_32N): agent.py's PERIOD, Tone.Time(rate) at any tempo */
-const float B_PERIOD[10] = {0, 32, 16, 8, 4, 2, 4.0f / 3.0f, 1, 2.0f / 3.0f, 0.5f};
-const float B_INV_PERIOD[10] = {0, 1.0f / 32.0f, 1.0f / 16.0f, 1.0f / 8.0f, 1.0f / 4.0f, 1.0f / 2.0f, 0.75f, 1.0f, 1.5f, 2.0f};
+const float B_PERIOD[BASS_NLFO] = {0, 32, 16, 8, 4, 2, 4.0f / 3.0f, 1, 2.0f / 3.0f, 0.5f, 0, 0, 0, 0, 0, 0, 64, 128};
+const float B_INV_PERIOD[BASS_NLFO] = {0, 1.0f / 32.0f, 1.0f / 16.0f, 1.0f / 8.0f, 1.0f / 4.0f, 1.0f / 2.0f, 0.75f, 1.0f, 1.5f,
+                                       2.0f, 0, 0, 0, 0, 0, 0, 1.0f / 64.0f, 1.0f / 128.0f};
 
 float b_mtof(float m) { return 440.0f * fm_exp2f((m - 69.0f) * (1.0f / 12.0f)); }
 /* a one-pole approach's coefficient for a time constant in samples (0: at once) */
@@ -146,19 +147,20 @@ float lfo_shape(int h, float f, float depth)
     }
     return depth * (h == BASS_W_SAWDOWN ? 1.0f - w : 1.0f + w) * 0.5f;
 }
-/* threecycle's stage lengths in 16ths (the simulator's lens(): two-bar stretches them to fill 32) */
+/* threecycle's stage lengths in 16ths (the simulator's lens(): a span stretches them to fill 32, 64, 128, 256 or 512) */
 void lens(const bass_sound_t *p, int L[3])
 {
-    int i, a, b, tot;
+    int i, a, b, tot, n;
     for (i = 0; i < 3; i++) L[i] = p->s[i] ? p->s[i] : 1;
-    if (p->lfo != BASS_THREE_2BAR) return;
+    if (p->lfo < BASS_THREE_2BAR || p->lfo > BASS_THREE_32BAR) return;
+    n = 32 << (p->lfo - BASS_THREE_2BAR);
     tot = L[0] + L[1] + L[2];
-    a = (int)(L[0] * 32.0f / tot + 0.5f);
+    a = (int)((float)L[0] * (float)n / (float)tot + 0.5f);
     if (a < 1) a = 1;
-    b = (int)(L[1] * 32.0f / tot + 0.5f);
-    if (b > 32 - a - 1) b = 32 - a - 1;
+    b = (int)((float)L[1] * (float)n / (float)tot + 0.5f);
+    if (b > n - a - 1) b = n - a - 1;
     if (b < 1) b = 1;
-    L[0] = a, L[1] = b, L[2] = 32 - a - b;
+    L[0] = a, L[1] = b, L[2] = n - a - b;
 }
 int stage_at(const bass_sound_t *p, int32_t s16)
 {
@@ -174,12 +176,42 @@ float bass_lfo(const bass_t *v)
     float y = 0.0f;
     int k;
     if (p->lfo == BASS_LFO_OFF || p->ldepth <= 0.0f) return 0.0f;
-    if (p->lfo < BASS_THREE) return lfo_shape(BASS_W_SINE, v->pos16 * B_INV_PERIOD[p->lfo], p->ldepth);
+    if (!BASS_IS_THREE(p->lfo)) return lfo_shape(BASS_W_SINE, v->pos16 * B_INV_PERIOD[p->lfo < BASS_NLFO ? p->lfo : BASS_4N], p->ldepth);
     for (k = 0; k < 3; k++)
         if (v->three[k] > 1e-4f)
-            y += v->three[k] * lfo_shape(p->h[k], v->pos16 * B_INV_PERIOD[p->l[k] && p->l[k] < BASS_THREE ? p->l[k] : BASS_4N],
+            y += v->three[k] * lfo_shape(p->h[k], v->pos16 * B_INV_PERIOD[BASS_IS_RATE(p->l[k]) ? p->l[k] : BASS_4N],
                                          p->ldepth);
     return y;
+}
+
+/* RMS-calibrated fat-stack scaling (~0.82 / sqrt(N)) so multi-voice Reeses hit filter & drive with full authority */
+static const float FAT_GAIN[BASS_FAT] = {
+    0.8200f, 0.5798f, 0.4734f, 0.4100f, 0.3667f, 0.3348f, 0.3099f, 0.2899f
+};
+
+/* Division-free C1-smooth cubic soft-clip (3 muls, 0 divides; matches loomfx mc_sat, unity peak at +-1.5) */
+static inline float bass_tanhf(float x)
+{
+    float u = fm_clampf(x, -1.5f, 1.5f);
+    return u - u * u * u * (4.0f / 27.0f);
+}
+
+/* Mackie-1604-style asymmetric saturation bias cached on drive change (warm 2nd + 3rd harmonics, zero DC at idle) */
+static void bass_drive_update(bass_t *v, float drive)
+{
+    float dk, b;
+    v->drv.k = fm_maxf(drive, 0.01f);
+    v->drv.norm = 1.0f / bass_tanhf(v->drv.k);
+    dk = v->drv.k;
+    if (dk > 1.05f) {
+        b = dk * (0.16f * (dk - 1.0f) / (dk + 1.5f));
+        if (b > 0.55f) b = 0.55f;
+        v->drv_bias = b;
+        v->drv_bias0 = bass_tanhf(b);
+    } else {
+        v->drv_bias = 0.0f;
+        v->drv_bias0 = 0.0f;
+    }
 }
 
 /* ---- the sound: settings taken in the audio interrupt, between samples */
@@ -196,10 +228,15 @@ static void take(bass_t *v)
         v->detune[i] = fm_exp2f(c * (1.0f / 1200.0f));
         if (n != was || p->osc != wasosc) v->ph[i] = (float)i / (float)n;   /* Tone: copy i at i / count of a turn */
     }
-    if (n != was || p->osc != wasosc) v->sph = v->mph = 0.0f;   /* a new oscillator: the sub in phase with it */
-    v->fatgain = fm_db2lin(-6.0f - 1.1f * (float)n);
+    if (n != was || p->osc != wasosc) {
+        v->sph = v->mph = 0.0f;   /* a new oscillator: the sub in phase with it */
+        v->flt_s1 = v->flt_s2 = 0.0f;
+        v->shp_lp1 = v->shp_lp2 = 0.0f;
+        v->ap1 = v->ap2 = 0.0f;
+    }
+    v->fatgain = FAT_GAIN[n - 1];
     v->gain = fm_db2lin(p->level);
-    fx_drive_set(&v->drv, p->drive);
+    bass_drive_update(v, p->drive);
     fx_svf_set(&v->hpf, p->hp, fx_q_db(0.7f));
     v->qlin = p->ftype == BASS_LP ? fx_q_db(p->q) : p->q;
     v->inv_q = 1.0f / fm_clampf(v->qlin, 0.5f, 40.0f);
@@ -240,7 +277,7 @@ void bass_live(bass_t *v, const bass_sound_t *s)
 {
     float q = v->p.ftype == BASS_LP ? fx_q_db(s->q) : s->q;
     if (v->p.drive != s->drive)
-        fx_drive_set(&v->drv, s->drive);
+        bass_drive_update(v, s->drive);
     live1(&v->p, s);
     v->qlin = q;
     v->inv_q = 1.0f / fm_clampf(q, 0.5f, 40.0f);
@@ -304,7 +341,7 @@ void bass_clock(bass_t *v, int32_t tick, float frac, float samples_per_tick)
     if (s16 == v->last16) return;
     v->last16 = s16;
     if (v->pending) take(v);
-    if (v->p.lfo >= BASS_THREE)                   /* the stage playing: its LFO in, the others out (bass_tick, 1 ms) */
+    if (BASS_IS_THREE(v->p.lfo))                  /* the stage playing: its LFO in, the others out (bass_tick, 1 ms) */
         v->three_k = (uint8_t)stage_at(&v->p, s16);
     for (i = 0; i < v->nline; i++) {
         const bass_note_t *n = &v->line[i];
@@ -349,22 +386,24 @@ float bass_tick(bass_t *v)
     }
     /* high-pass, then the filter: cutoff + envelope + LFO, retuned every sample (Web Audio's are a-rate) */
     x = fx_svf_hp(&v->hpf, x);
-    for (i = 0; i < 3; i++) v->three[i] += ((i == v->three_k && p->lfo >= BASS_THREE ? 1.0f : 0.0f) - v->three[i]) * v->tc1ms;
+    for (i = 0; i < 3; i++) v->three[i] += ((i == v->three_k && BASS_IS_THREE(p->lfo) ? 1.0f : 0.0f) - v->three[i]) * v->tc1ms;
     cut = (p->cut + env_tick(&v->fenv) * p->eamt + bass_lfo(v)) * v->xmul;
     fx_svf_set_r(&v->flt, cut, v->inv_q);
     x = p->ftype == BASS_LP ? fx_svf_lp(&v->flt, x) : fx_svf_bp(&v->flt, x) * v->flt.r;   /* Web Audio's band-pass: 0 dB peak */
-    x = fx_drive(&v->drv, x);
+    x = (bass_tanhf(v->drv.k * x + v->drv_bias) - v->drv_bias0) * v->drv.norm;
+    x = fx_dc(&v->dc, x);
     /* the sub, clean, then the amp */
     x += p->sub * osc(0, &v->sph, inc);
     y = x * env_tick(&v->amp) * v->gain;
     return y;
 }
 
-/* sub-block bass renderer (16-sample k-rate filter/LFO/pitch, register-local oscillator phases and SVF states) */
-static void bass_sub(bass_t *v, float *out, uint32_t m)
+/* sub-block bass renderer (16-sample k-rate filter/LFO/pitch, register-local oscillator phases and SVF states).
+ * When out_r == 0 (mono mode), skips all side-channel computation; in stereo mode, (out_l + out_r) * 0.5 == mono. */
+static void bass_sub(bass_t *v, float *out_l, float *out_r, uint32_t m)
 {
     const bass_sound_t *p = &v->p;
-    float buf[16], f_avg;
+    float buf[16], sbuf[16], f_avg;
     uint32_t j;
     int i;
     if (v->amp.seg == 0 && v->amp.v < 1e-6f && !v->playing) {
@@ -392,7 +431,10 @@ static void bass_sub(bass_t *v, float *out, uint32_t m)
         env_advance(&v->fenv, m);
         v->now += m;
         for (j = 0; j < m; j++)
-            out[j] = 0.0f;
+            out_l[j] = 0.0f;
+        if (out_r)
+            for (j = 0; j < m; j++)
+                out_r[j] = 0.0f;
         return;
     }
     /* advance pitch over m samples using exact average frequency so cumulative oscillator phase never drifts */
@@ -413,7 +455,7 @@ static void bass_sub(bass_t *v, float *out, uint32_t m)
     } else {
         f_avg = v->f;
     }
-    if (p->lfo >= BASS_THREE) {
+    if (BASS_IS_THREE(p->lfo)) {
         float k3 = 1.0f - (1.0f - v->tc1ms) * (1.0f - v->tc1ms);
         k3 = 1.0f - (1.0f - k3) * (1.0f - k3);
         if (m == 16u) {
@@ -434,48 +476,107 @@ static void bass_sub(bass_t *v, float *out, uint32_t m)
         float fe1 = env_advance(&v->fenv, m);
         float fe = 0.5f * (fe0 + fe1);
         float cut = (p->cut + fe * p->eamt + bass_lfo(v)) * v->xmul;
+        const int do_fat_s = (out_r != 0 && (p->osc == BASS_FATSAW || p->osc == BASS_FATSQUARE) &&
+                              p->count >= 2 && p->spread > 0.0f);
+        const int do_fm_s = (out_r != 0 && (p->osc == BASS_FMSINE || p->osc == BASS_FMSQUARE));
         v->shown_cut = cut;
         fx_svf_set_r(&v->flt, cut, v->inv_q);
         /* 1. oscillators: outer loop per stack voice so phases stay in registers across all m samples */
         switch (p->osc) {
         case BASS_FATSAW:
             for (j = 0; j < m; j++) buf[j] = 0.0f;
+            if (do_fat_s)
+                for (j = 0; j < m; j++) sbuf[j] = 0.0f;
             for (i = 0; i < p->count; i++) {
                 float ph = v->ph[i];
                 float di = inc * v->detune[i];
                 float dt = fm_minf(di, 0.5f), inv_dt = dt > 1e-7f ? 1.0f / dt : 0.0f;
-                for (j = 0; j < m; j++) {
-                    float q = ph + 0.5f;
-                    if (q >= 1.0f) q -= 1.0f;
-                    buf[j] += 2.0f * q - 1.0f - blep_r(q, dt, inv_dt);
-                    ph += di;
-                    if (ph >= 1.0f) ph -= 1.0f;
+                if (do_fat_s) {
+                    if (i & 1) {
+                        for (j = 0; j < m; j++) {
+                            float q = ph + 0.5f, y;
+                            if (q >= 1.0f) q -= 1.0f;
+                            y = 2.0f * q - 1.0f - blep_r(q, dt, inv_dt);
+                            buf[j] += y;
+                            sbuf[j] -= y;
+                            ph += di;
+                            if (ph >= 1.0f) ph -= 1.0f;
+                        }
+                    } else {
+                        for (j = 0; j < m; j++) {
+                            float q = ph + 0.5f, y;
+                            if (q >= 1.0f) q -= 1.0f;
+                            y = 2.0f * q - 1.0f - blep_r(q, dt, inv_dt);
+                            buf[j] += y;
+                            sbuf[j] += y;
+                            ph += di;
+                            if (ph >= 1.0f) ph -= 1.0f;
+                        }
+                    }
+                } else {
+                    for (j = 0; j < m; j++) {
+                        float q = ph + 0.5f;
+                        if (q >= 1.0f) q -= 1.0f;
+                        buf[j] += 2.0f * q - 1.0f - blep_r(q, dt, inv_dt);
+                        ph += di;
+                        if (ph >= 1.0f) ph -= 1.0f;
+                    }
                 }
                 v->ph[i] = ph;
             }
             {
                 float fg = v->fatgain;
                 for (j = 0; j < m; j++) buf[j] *= fg;
+                if (do_fat_s)
+                    for (j = 0; j < m; j++) sbuf[j] *= fg;
             }
             break;
         case BASS_FATSQUARE:
             for (j = 0; j < m; j++) buf[j] = 0.0f;
+            if (do_fat_s)
+                for (j = 0; j < m; j++) sbuf[j] = 0.0f;
             for (i = 0; i < p->count; i++) {
                 float ph = v->ph[i];
                 float di = inc * v->detune[i];
                 float dt = fm_minf(di, 0.5f), inv_dt = dt > 1e-7f ? 1.0f / dt : 0.0f;
-                for (j = 0; j < m; j++) {
-                    float q = ph + 0.5f;
-                    if (q >= 1.0f) q -= 1.0f;
-                    buf[j] += (ph < 0.5f ? 1.0f : -1.0f) + blep_r(ph, dt, inv_dt) - blep_r(q, dt, inv_dt);
-                    ph += di;
-                    if (ph >= 1.0f) ph -= 1.0f;
+                if (do_fat_s) {
+                    if (i & 1) {
+                        for (j = 0; j < m; j++) {
+                            float q = ph + 0.5f, y;
+                            if (q >= 1.0f) q -= 1.0f;
+                            y = (ph < 0.5f ? 1.0f : -1.0f) + blep_r(ph, dt, inv_dt) - blep_r(q, dt, inv_dt);
+                            buf[j] += y;
+                            sbuf[j] -= y;
+                            ph += di;
+                            if (ph >= 1.0f) ph -= 1.0f;
+                        }
+                    } else {
+                        for (j = 0; j < m; j++) {
+                            float q = ph + 0.5f, y;
+                            if (q >= 1.0f) q -= 1.0f;
+                            y = (ph < 0.5f ? 1.0f : -1.0f) + blep_r(ph, dt, inv_dt) - blep_r(q, dt, inv_dt);
+                            buf[j] += y;
+                            sbuf[j] += y;
+                            ph += di;
+                            if (ph >= 1.0f) ph -= 1.0f;
+                        }
+                    }
+                } else {
+                    for (j = 0; j < m; j++) {
+                        float q = ph + 0.5f;
+                        if (q >= 1.0f) q -= 1.0f;
+                        buf[j] += (ph < 0.5f ? 1.0f : -1.0f) + blep_r(ph, dt, inv_dt) - blep_r(q, dt, inv_dt);
+                        ph += di;
+                        if (ph >= 1.0f) ph -= 1.0f;
+                    }
                 }
                 v->ph[i] = ph;
             }
             {
                 float fg = v->fatgain;
                 for (j = 0; j < m; j++) buf[j] *= fg;
+                if (do_fat_s)
+                    for (j = 0; j < m; j++) sbuf[j] *= fg;
             }
             break;
         case BASS_FMSINE: case BASS_FMSQUARE: {
@@ -533,17 +634,23 @@ static void bass_sub(bass_t *v, float *out, uint32_t m)
             break;
         }
         }
-        /* 2. HPF -> main SVF -> drive -> clean sub -> amp env * gain (all filter states in registers) */
+        /* 2. HPF -> main SVF -> Mackie drive + DC blocker -> stereo side -> clean sub -> amp env * gain */
         {
             const float hg = v->hpf.g, hr = v->hpf.r, hh = v->hpf.h;
             float hs1 = v->hpf.s1, hs2 = v->hpf.s2;
             const float fg = v->flt.g, fr = v->flt.r, fh = v->flt.h;
             float fs1 = v->flt.s1, fs2 = v->flt.s2;
-            const float dk = v->drv.k, dnorm = v->drv.norm, sub = p->sub, gain = v->gain;
+            const float dk = v->drv.k, dnorm = v->drv.norm;
+            const float dbias = v->drv_bias, dbias0 = v->drv_bias0;
+            float dcx1 = v->dc.x1, dcy1 = v->dc.y1;
+            const float sub = p->sub, gain = v->gain;
             const int is_lp = p->ftype == BASS_LP;
             float sph = v->sph;
+            float ss1 = v->flt_s1, ss2 = v->flt_s2;
+            float slp1 = v->shp_lp1, slp2 = v->shp_lp2;
+            float ap1 = v->ap1, ap2 = v->ap2;
             for (j = 0; j < m; j++) {
-                float x = buf[j], hp, bp, lp;
+                float x = buf[j], hp, bp, lp, drv_x, env_g, side = 0.0f;
                 /* high-pass */
                 hp = (x - hr * hs1 - hg * hs1 - hs2) * hh;
                 bp = hg * hp + hs1;
@@ -558,25 +665,75 @@ static void bass_sub(bass_t *v, float *out, uint32_t m)
                 lp = fg * bp + fs2;
                 fs2 = fm_flush(fg * bp + lp);
                 x = is_lp ? lp : bp * fr;
-                /* drive */
-                x = fm_tanhf(dk * x) * dnorm;
-                /* sub */
+                /* Mackie-style asymmetric drive + DC blocker */
+                x = (bass_tanhf(dk * x + dbias) - dbias0) * dnorm;
+                {
+                    float y = x - dcx1 + 0.9993f * dcy1;
+                    dcx1 = x;
+                    dcy1 = fm_flush(y);
+                    drv_x = y;
+                }
+                x = drv_x;
+                /* mono-safe stereo side channel (strictly > 140/160 Hz, clean sub excluded) */
+                if (do_fat_s) {
+                    const float k140 = 870.9f / FX_FS;
+                    float s = sbuf[j], shp, sbp, slp;
+                    slp1 = fm_flush(slp1 + k140 * (s - slp1));
+                    s -= slp1;
+                    shp = (s - fr * ss1 - fg * ss1 - ss2) * fh;
+                    sbp = fg * shp + ss1;
+                    ss1 = fm_flush(fg * shp + sbp);
+                    slp = fg * sbp + ss2;
+                    ss2 = fm_flush(fg * sbp + slp);
+                    s = is_lp ? slp : sbp * fr;
+                    s = bass_tanhf(dk * s) * dnorm;
+                    slp2 = fm_flush(slp2 + k140 * (s - slp2));
+                    side = (s - slp2) * 0.40f;
+                } else if (do_fm_s) {
+                    const float k160 = 993.9f / FX_FS;
+                    float h = drv_x, y1, y2;
+                    slp1 = fm_flush(slp1 + k160 * (h - slp1));
+                    h -= slp1;
+                    slp2 = fm_flush(slp2 + k160 * (h - slp2));
+                    h -= slp2;
+                    /* 2-stage transposed DF-II allpass (~509 Hz & ~1726 Hz), unity mag, zero RAM buffer */
+                    y1 = -0.93f * h + ap1;
+                    ap1 = fm_flush(h + 0.93f * y1);
+                    y2 = -0.78f * y1 + ap2;
+                    ap2 = fm_flush(y1 + 0.78f * y2);
+                    side = y2 * 0.22f;
+                }
+                /* clean sine sub (100% dead-center mono) */
                 if (sub > 0.0f) {
                     x += sub * fm_sin_turns(sph);
                     sph += inc;
                     if (sph >= 1.0f) sph -= 1.0f;
                 }
-                out[j] = x * env_tick(&v->amp) * gain;
+                env_g = env_tick(&v->amp) * gain;
+                if (out_r) {
+                    out_l[j] = (x + side) * env_g;
+                    out_r[j] = (x - side) * env_g;
+                } else {
+                    out_l[j] = x * env_g;
+                }
             }
             v->hpf.s1 = hs1; v->hpf.s2 = hs2;
             v->flt.s1 = fs1; v->flt.s2 = fs2;
+            v->dc.x1 = dcx1; v->dc.y1 = dcy1;
             v->sph = sph;
+            if (do_fat_s) {
+                v->flt_s1 = ss1; v->flt_s2 = ss2;
+                v->shp_lp1 = slp1; v->shp_lp2 = slp2;
+            } else if (do_fm_s) {
+                v->shp_lp1 = slp1; v->shp_lp2 = slp2;
+                v->ap1 = ap1; v->ap2 = ap2;
+            }
         }
     }
     v->now += m;
 }
 
-void bass_block(bass_t *v, float *out, uint32_t n)
+static void bass_render_block(bass_t *v, float *out_l, float *out_r, uint32_t n)
 {
     uint32_t o = 0;
     if (v->pending) take(v);
@@ -586,7 +743,7 @@ void bass_block(bass_t *v, float *out, uint32_t n)
         if (v->playing && v->now < v->off_at && v->off_at - v->now < m) {
             uint32_t pre = v->off_at - v->now;
             if (pre) {
-                bass_sub(v, out + o, pre);
+                bass_sub(v, out_l + o, out_r ? out_r + o : 0, pre);
                 o += pre;
             }
             env_release(&v->amp, v->p.rel * 0.001f);
@@ -599,7 +756,18 @@ void bass_block(bass_t *v, float *out, uint32_t n)
             env_release(&v->fenv, 0.05f);
             v->playing = 0;
         }
-        bass_sub(v, out + o, m);
+        bass_sub(v, out_l + o, out_r ? out_r + o : 0, m);
         o += m;
     }
+}
+
+void bass_block(bass_t *v, float *out, uint32_t n)
+{
+    bass_render_block(v, out, 0, n);
+}
+
+void bass_block_stereo(bass_t *v, float *out_l, float *out_r, uint32_t n)
+{
+    if (out_r == out_l) out_r = 0;
+    bass_render_block(v, out_l, out_r, n);
 }

@@ -1,0 +1,478 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Hot Break 1 / Break 2 DSP compiled at -O2 via app/dsp_o2.c. */
+#include "brk_dsp.h"
+
+/* 44.1 kHz Akai S950 voice (22.05 kHz break is already 2x oversampled at 44.1 kHz):
+ * 12-bit DAC area-averaged ZOH + 2-pole Butterworth tracking LP at 0.4 * playback rate. */
+void brk_s9_set(s9_state_t *s9, float rate_hz)
+{
+    float fc = fm_clampf(0.4f * rate_hz, 200.0f, 16000.0f), k, k2, n, d = fc - s9->fc;
+    if (s9->fc > 0.0f && (d < 0.0f ? -d : d) < 0.002f * s9->fc)
+        return;
+    s9->fc = fc;
+    k = fx_tan_pi(fc * (1.0f / FX_FS));
+    k2 = k * k;
+    n = 1.0f / (1.0f + 1.41421356f * k + k2);
+    s9->c.b0 = k2 * n;
+    s9->c.b1 = 2.0f * k2 * n;
+    s9->c.b2 = k2 * n;
+    s9->c.a1 = 2.0f * (k2 - 1.0f) * n;
+    s9->c.a2 = (1.0f - 1.41421356f * k + k2) * n;
+}
+
+static inline __attribute__((always_inline)) float s9_held_fast(const brkbuf_t *b, const int16_t *ulaw,
+                                                                uint32_t n, uint32_t i)
+{
+    if (i >= n) {
+        i -= n;
+        if (i >= n)
+            i %= n;
+    }
+    return (float)(ulaw[bget(b, i)] & ~15);
+}
+
+static inline __attribute__((always_inline)) float s9_area_fast(const brkbuf_t *b, const int16_t *ulaw,
+                                                                uint32_t n, float u0, float u1, float inv_du)
+{
+    uint32_t i0 = (uint32_t)u0;
+    uint32_t i1 = (uint32_t)u1;
+    if (i0 == i1)
+        return s9_held_fast(b, ulaw, n, i0);
+    if (i1 == i0 + 1u) {
+        float e = (float)i1;
+        float h0 = s9_held_fast(b, ulaw, n, i0);
+        float h1 = s9_held_fast(b, ulaw, n, i1);
+        return ((e - u0) * h0 + (u1 - e) * h1) * inv_du;
+    }
+    {
+        uint32_t i = i0;
+        float acc = 0.0f, u = u0;
+        while (u < u1) {
+            float e = (float)(i + 1u), hi = e < u1 ? e : u1;
+            acc += (hi - u) * s9_held_fast(b, ulaw, n, i);
+            u = hi;
+            i++;
+        }
+        return acc * inv_du;
+    }
+}
+
+static inline __attribute__((always_inline)) float sample_at_fast(const brkbuf_t *b, const int16_t *ulaw,
+                                                                  uint32_t n, float x)
+{
+    uint32_t i = (uint32_t)x, im, ip1, ip2;
+    float f = x - (float)i, y0, y1, y2, y3, c0, c1, c2, c3;
+    if (i >= n) {
+        i -= n;
+        if (i >= n)
+            i %= n;
+    }
+    im = i ? i - 1u : n - 1u;
+    ip1 = i + 1u < n ? i + 1u : 0u;
+    ip2 = ip1 + 1u < n ? ip1 + 1u : 0u;
+    y0 = ulaw[bget(b, im)];
+    y1 = ulaw[bget(b, i)];
+    y2 = ulaw[bget(b, ip1)];
+    y3 = ulaw[bget(b, ip2)];
+    c0 = y1;
+    c1 = 0.5f * (y2 - y0);
+    c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return (((c3 * f + c2) * f + c1) * f + c0) * (1.0f / 32768.0f);
+}
+
+static inline __attribute__((always_inline)) float sample_lin_fast(const brkbuf_t *b, const int16_t *ulaw,
+                                                                   uint32_t n, float x)
+{
+    uint32_t i = (uint32_t)x, ip1;
+    float f = x - (float)i, y0, y1;
+    if (i >= n) {
+        i -= n;
+        if (i >= n)
+            i %= n;
+    }
+    ip1 = i + 1u < n ? i + 1u : 0u;
+    y0 = ulaw[bget(b, i)];
+    y1 = ulaw[bget(b, ip1)];
+    return (y0 + f * (y1 - y0)) * (1.0f / 32768.0f);
+}
+
+static void s9_run_block(s9_state_t *s9, const float *in, const float *gain_buf, float *out, uint32_t km)
+{
+    uint32_t jj;
+    float b0, b1, b2, a1, a2, z0, z1;
+    if (s9->fc <= 0.0f)
+        brk_s9_set(s9, BK_RATE);
+    b0 = s9->c.b0; b1 = s9->c.b1; b2 = s9->c.b2; a1 = s9->c.a1; a2 = s9->c.a2;
+    z0 = s9->z0; z1 = s9->z1;
+    for (jj = 0; jj < km; jj++) {
+        float x = in[jj];
+        float y = b0 * x + z0;
+        z0 = b1 * x - a1 * y + z1;
+        z1 = b2 * x - a2 * y;
+        out[jj] = y * gain_buf[jj];
+    }
+    s9->z0 = fm_flush(z0);
+    s9->z1 = fm_flush(z1);
+}
+
+static inline float b1_ratio(const brk_b1_cfg_t *c, int32_t bi, uint32_t kk)
+{
+    int32_t st = (bi ? c->bp_st1[kk & 15u] + c->bp_bar1 : c->bp_st0[kk & 15u] + c->bp_bar0) + c->b1_pitch;
+    if (st < -24) st = -24;
+    else if (st > 24) st = 24;
+    return c->bp_r[st + 24];
+}
+
+void brk_render_b1(const brk_b1_cfg_t *c, s9_state_t *s9, const int32_t *tk_buf, const float *f_buf,
+                   const float *gain_buf, float *out, uint32_t km, float *phase0)
+{
+    const brkbuf_t *bb = c->bb;
+    const int16_t *ulaw = c->ulaw;
+    const uint32_t N = c->N, L = c->L;
+    const float inv_L = c->inv_L, fN = (float)N, len = fN * (1.0f / 16.0f);
+    const float x_scale = inv_L * fN, q_scale = 16.0f * inv_L;
+    const float dvar = c->tps * x_scale;
+    const float dsl_base = c->tps * c->slice_scale;
+    const float step_len = (float)L * (1.0f / 16.0f) * c->slice_scale;
+    const float inv_dvar = dvar > 2e-6f ? 1.0f / dvar : 0.0f;
+    const float inv_dsl = dsl_base > 2e-6f ? 1.0f / dsl_base : 0.0f;
+    float s9_buf[16];
+    uint8_t ksl[16], kjp[16], kjn[16];
+    uint32_t jj, tk_mod = 0;
+    int32_t last_tk = -2, bi_bar = 0, bi = 0;
+    int s9_has_sig = 0;
+
+    if (!c->active) {
+        if (phase0 && tk_buf[0] < 0)
+            *phase0 = -1.0f;
+        if (c->s9_on && (fm_fabsf(s9->z0) + fm_fabsf(s9->z1) > 1e-7f)) {
+            for (jj = 0; jj < km; jj++) s9_buf[jj] = 0.0f;
+            s9_run_block(s9, s9_buf, gain_buf, out, km);
+        } else {
+            for (jj = 0; jj < km; jj++) out[jj] = 0.0f;
+        }
+        return;
+    }
+
+    if (c->korder) {
+        for (jj = 0; jj < 16u; jj++) ksl[jj] = c->korder[jj];
+        for (jj = 0; jj < 16u; jj++) {
+            kjp[jj] = (uint8_t)(jj == 0u ? (ksl[0] == 0u && ksl[15] == 15u) : (ksl[jj] == ksl[jj - 1u] + 1u));
+            kjn[jj] = (uint8_t)(jj == 15u ? (ksl[15] == 15u && ksl[0] == 0u) : (ksl[jj + 1u] == ksl[jj] + 1u));
+        }
+    } else {
+        for (jj = 0; jj < 16u; jj++) ksl[jj] = (uint8_t)jj, kjp[jj] = 1u, kjn[jj] = 1u;
+    }
+
+    if (c->s9_on && !c->b1_any)
+        brk_s9_set(s9, (c->fit_slice ? dsl_base : dvar) * FX_FS);
+
+    for (jj = 0; jj < km; jj++) {
+        int32_t tk = tk_buf[jj];
+        float p, q1, g_t1 = 1.0f, s = 0.0f;
+        if (tk != last_tk) {
+            if (last_tk >= 0 && tk == last_tk + 1) {
+                if (++tk_mod >= L) tk_mod = 0u;
+                if (c->b1_any && tk == (bi_bar + 1) * 96) { bi_bar++; bi = bi_bar & 1; }
+            } else if (tk >= 0) {
+                tk_mod = (uint32_t)tk % L;
+                if (c->b1_any) { bi_bar = tk / 96; bi = bi_bar & 1; }
+            } else {
+                tk_mod = 0u; bi_bar = 0; bi = 0;
+            }
+            last_tk = tk;
+        }
+        p = (float)tk_mod + f_buf[jj] + c->nudge_t;
+        if (p < 0.0f) p += (float)L;
+        else if (p >= (float)L) p -= (float)L;
+        if (jj == 0u && phase0)
+            *phase0 = tk >= 0 ? p * inv_L : -1.0f;
+        q1 = p * q_scale;
+        if (c->inv_tail > 0.0f) {
+            float u1 = q1 - (float)((uint32_t)q1);
+            if (u1 >= c->tg) g_t1 = 0.0f;
+            else if (u1 > 0.15f * c->tg) g_t1 = (c->tg - u1) * c->inv_tail;
+        }
+        if (g_t1 > 0.0f) {
+            if (!c->fit_slice && !c->korder && !c->b1_any) {
+                float x = p * x_scale, g = g_t1;
+                if (x > fN - c->xf && c->xf > 0.0f) g *= (fN - x) * c->inv_xf;
+                if (x < c->fin) g *= x * c->inv_fin;
+                if (c->s9_on) {
+                    s = s9_area_fast(bb, ulaw, N, x, x + dvar, inv_dvar) * (g * (1.0f / 32768.0f));
+                    s9_has_sig = 1;
+                } else {
+                    s = sample_at_fast(bb, ulaw, N, x) * g;
+                }
+            } else if (!c->fit_slice) {
+                uint32_t kk = (uint32_t)q1;
+                float t, g = g_t1, r = 1.0f, tt, e;
+                int jn, jp;
+                if (kk > 15u) kk = 15u;
+                t = (q1 - (float)kk) * len;
+                jn = kjn[kk]; jp = kjp[kk];
+                if (c->b1_any) {
+                    r = b1_ratio(c, bi, kk);
+                    jn = jn && r == 1.0f && b1_ratio(c, kk == 15u ? bi ^ 1 : bi, kk + 1u) == 1.0f;
+                    jp = jp && r == 1.0f && b1_ratio(c, kk == 0u ? bi ^ 1 : bi, kk - 1u) == 1.0f;
+                }
+                tt = t * r;
+                if (c->bp_tail) {
+                    float x = (float)ksl[kk] * len + tt;
+                    if (t > len - c->xf && c->xf > 0.0f && !jn) g *= (len - t) * c->inv_xf;
+                    if (t < c->fin && !jp) g *= t * c->inv_fin;
+                    if (c->s9_on) {
+                        float d = dvar * r, inv_d = c->b1_any ? (d > 2e-6f ? 1.0f / d : 0.0f) : inv_dvar;
+                        if (c->b1_any) brk_s9_set(s9, d * FX_FS);
+                        s = s9_area_fast(bb, ulaw, N, x, x + d, inv_d) * (g * (1.0f / 32768.0f));
+                        s9_has_sig = 1;
+                    } else {
+                        s = sample_at_fast(bb, ulaw, N, x) * g;
+                    }
+                } else if (tt < len) {
+                    float x = (float)ksl[kk] * len + tt;
+                    e = tt > t ? tt : t;
+                    if (e > len - c->xf && c->xf > 0.0f && !(jn && e == t)) g *= (len - e) * c->inv_xf;
+                    if (t < c->fin && !jp) g *= t * c->inv_fin;
+                    if (c->s9_on) {
+                        float d = dvar * r, inv_d = c->b1_any ? (d > 2e-6f ? 1.0f / d : 0.0f) : inv_dvar;
+                        if (c->b1_any) brk_s9_set(s9, d * FX_FS);
+                        s = s9_area_fast(bb, ulaw, N, x, x + d, inv_d) * (g * (1.0f / 32768.0f));
+                        s9_has_sig = 1;
+                    } else {
+                        s = sample_at_fast(bb, ulaw, N, x) * g;
+                    }
+                }
+            } else {
+                uint32_t kk = (uint32_t)q1;
+                float t0, r = 1.0f, tt, g = g_t1;
+                if (kk > 15u) kk = 15u;
+                t0 = (q1 - (float)kk) * step_len;
+                if (c->b1_any) r = b1_ratio(c, bi, kk);
+                tt = t0 * r;
+                if (c->b1_any && c->bp_tail) {
+                    float lim = len < step_len ? len : step_len;
+                    if (t0 < lim) {
+                        float x = (float)ksl[kk] * len + tt;
+                        if (t0 > lim - c->xf && c->xf > 0.0f) g *= (lim - t0) * c->inv_xf;
+                        if (t0 < c->fin) g *= t0 * c->inv_fin;
+                        if (c->s9_on) {
+                            float d = dsl_base * r, inv_d = d > 2e-6f ? 1.0f / d : 0.0f;
+                            brk_s9_set(s9, d * FX_FS);
+                            s = s9_area_fast(bb, ulaw, N, x, x + d, inv_d) * (g * (1.0f / 32768.0f));
+                            s9_has_sig = 1;
+                        } else {
+                            s = sample_at_fast(bb, ulaw, N, x) * g;
+                        }
+                    }
+                } else if (tt < len) {
+                    float x = (float)ksl[kk] * len + tt;
+                    if (tt > len - c->xf && c->xf > 0.0f) g *= (len - tt) * c->inv_xf;
+                    if (t0 < c->fin) g *= t0 * c->inv_fin;
+                    if (c->s9_on) {
+                        float d = dsl_base * r, inv_d = c->b1_any ? (d > 2e-6f ? 1.0f / d : 0.0f) : inv_dsl;
+                        if (c->b1_any) brk_s9_set(s9, d * FX_FS);
+                        s = s9_area_fast(bb, ulaw, N, x, x + d, inv_d) * (g * (1.0f / 32768.0f));
+                        s9_has_sig = 1;
+                    } else {
+                        s = sample_at_fast(bb, ulaw, N, x) * g;
+                    }
+                }
+            }
+        }
+        if (c->s9_on)
+            s9_buf[jj] = s;
+        else
+            out[jj] = s * gain_buf[jj];
+    }
+    if (c->s9_on) {
+        if (s9_has_sig || (fm_fabsf(s9->z0) + fm_fabsf(s9->z1) > 1e-7f))
+            s9_run_block(s9, s9_buf, gain_buf, out, km);
+        else
+            for (jj = 0; jj < km; jj++) out[jj] = 0.0f;
+    }
+}
+
+void brk_render_b2(const brk_b2_cfg_t *c, const int32_t *tk_buf, const float *f_buf,
+                   const float *gain_buf, float *out, uint32_t km, float *phase0)
+{
+    const brkbuf_t *bb = c->bb;
+    const int16_t *ulaw = c->ulaw;
+    const uint32_t N = c->N, L = c->L;
+    const float inv_L = c->inv_L, fN = (float)N, len = fN * (1.0f / 16.0f);
+    const float x_scale = inv_L * fN, q_scale = 16.0f * inv_L;
+    const float step2 = (float)L * (1.0f / 16.0f) * c->slice_scale;
+    uint8_t ksl[16], kjp[16], kjn[16];
+    uint32_t jj, tk_mod = 0;
+    int32_t last_tk = -2;
+
+    if (!c->active) {
+        if (phase0)
+            *phase0 = tk_buf[0] >= 0 ? ((float)((uint32_t)tk_buf[0] % L) + f_buf[0]) * inv_L : -1.0f;
+        for (jj = 0; jj < km; jj++) out[jj] = 0.0f;
+        return;
+    }
+
+    if (c->korder) {
+        for (jj = 0; jj < 16u; jj++) ksl[jj] = c->korder[jj];
+        for (jj = 0; jj < 16u; jj++) {
+            kjp[jj] = (uint8_t)(jj == 0u ? (ksl[0] == 0u && ksl[15] == 15u) : (ksl[jj] == ksl[jj - 1u] + 1u));
+            kjn[jj] = (uint8_t)(jj == 15u ? (ksl[15] == 15u && ksl[0] == 0u) : (ksl[jj + 1u] == ksl[jj] + 1u));
+        }
+    } else {
+        for (jj = 0; jj < 16u; jj++) ksl[jj] = (uint8_t)jj, kjp[jj] = 1u, kjn[jj] = 1u;
+    }
+
+    for (jj = 0; jj < km; jj++) {
+        int32_t tk = tk_buf[jj];
+        float p2, q2, u2, g2 = 1.0f, s2 = 0.0f;
+        uint32_t kk2;
+        if (tk != last_tk) {
+            if (last_tk >= 0 && tk == last_tk + 1) {
+                if (++tk_mod >= L) tk_mod = 0u;
+            } else if (tk >= 0) {
+                tk_mod = (uint32_t)tk % L;
+            } else {
+                tk_mod = 0u;
+            }
+            last_tk = tk;
+        }
+        p2 = (float)tk_mod + f_buf[jj] + c->nudge_t;
+        if (p2 < 0.0f) p2 += (float)L;
+        else if (p2 >= (float)L) p2 -= (float)L;
+        if (jj == 0u && phase0)
+            *phase0 = tk >= 0 ? p2 * inv_L : -1.0f;
+        q2 = p2 * q_scale;
+        kk2 = (uint32_t)q2;
+        if (kk2 > 15u) kk2 = 15u;
+        u2 = q2 - (float)kk2;
+        if (c->inv_tail > 0.0f) {
+            if (u2 >= c->tg) g2 = 0.0f;
+            else if (u2 > 0.15f * c->tg) g2 = (c->tg - u2) * c->inv_tail;
+        }
+        if (g2 > 0.0f) {
+            if (!c->fit_slice && !c->korder && c->pitch == 0) {
+                float x2 = p2 * x_scale;
+                if (x2 > fN - c->xf && c->xf > 0.0f) g2 *= (fN - x2) * c->inv_xf;
+                if (x2 < c->fin) g2 *= x2 * c->inv_fin;
+                s2 = sample_lin_fast(bb, ulaw, N, x2) * g2;
+            } else if (!c->fit_slice) {
+                float t2 = u2 * len, tt2 = t2 * c->ratio;
+                int jn2 = c->pitch == 0 && kjn[kk2];
+                int jp2 = c->pitch == 0 && kjp[kk2];
+                if (tt2 < len) {
+                    float e2 = tt2 > t2 ? tt2 : t2;
+                    if (e2 > len - c->xf && c->xf > 0.0f && !(jn2 && e2 == t2)) g2 *= (len - e2) * c->inv_xf;
+                    if (t2 < c->fin && !jp2) g2 *= t2 * c->inv_fin;
+                    s2 = sample_lin_fast(bb, ulaw, N, (float)ksl[kk2] * len + tt2) * g2;
+                }
+            } else {
+                float t02 = u2 * step2, tt2 = t02 * c->ratio;
+                if (tt2 < len) {
+                    if (tt2 > len - c->xf && c->xf > 0.0f) g2 *= (len - tt2) * c->inv_xf;
+                    if (t02 < c->fin) g2 *= t02 * c->inv_fin;
+                    s2 = sample_lin_fast(bb, ulaw, N, (float)ksl[kk2] * len + tt2) * g2;
+                }
+            }
+        }
+        out[jj] = s2 * gain_buf[jj];
+    }
+}
+
+void brk_svf_hp(fx_svf_t *f, float *buf, uint32_t km)
+{
+    const float g = f->g, r = f->r, h = f->h;
+    float s1 = f->s1, s2 = f->s2;
+    uint32_t jj;
+    for (jj = 0; jj < km; jj++) {
+        float x = buf[jj];
+        float hp = (x - r * s1 - g * s1 - s2) * h;
+        float bp = g * hp + s1;
+        s1 = g * hp + bp;
+        s2 = g * bp + (g * bp + s2);
+        buf[jj] = hp;
+    }
+    f->s1 = fm_flush(s1);
+    f->s2 = fm_flush(s2);
+}
+
+void brk_svf_lp(fx_svf_t *f, float *buf, uint32_t km)
+{
+    const float g = f->g, r = f->r, h = f->h;
+    float s1 = f->s1, s2 = f->s2;
+    uint32_t jj;
+    for (jj = 0; jj < km; jj++) {
+        float x = buf[jj];
+        float hp = (x - r * s1 - g * s1 - s2) * h;
+        float bp = g * hp + s1;
+        float lp = g * bp + s2;
+        s1 = g * hp + bp;
+        s2 = g * bp + lp;
+        buf[jj] = lp;
+    }
+    f->s1 = fm_flush(s1);
+    f->s2 = fm_flush(s2);
+}
+
+/* Break-1 low-band (~110 Hz 2-pole) adaptive kick transient detector -> smooth sidechain ducking on stereo L/R.
+ * Tracks sub rumble floor + adaptive peak so it locks onto real kicks across every break (ignoring snares/hats). */
+void brk_kick_duck(brk_kick_sc_t *sc, const float *brk, float inv_in,
+                   float *l, float *r, uint32_t n, float max_db, float rel_ms)
+{
+    const float a_lp = 0.01555f;                  /* ~110 Hz 1-pole at 44.1 kHz, cascaded x2 */
+    const float a_att = 0.018f;                   /* ~1.25 ms fast transient grab */
+    const float a_fl4 = 0.00040f;                 /* ~230 ms floor tracker (updated every 4 samples) */
+    const float a_pk4 = 0.0000605f;               /* ~1.5 s peak decay (updated every 4 samples) */
+    float a_rel, lp1 = sc->lp1, lp2 = sc->lp2, env = sc->env, fl = sc->fl, pk = sc->pk;
+    float g = sc->g, g_step = 0.0f, peak_db = 0.0f;
+    uint32_t j;
+    if (g <= 0.0f || g > 1.0f)
+        g = 1.0f;
+    if (pk < 0.06f)
+        pk = 0.06f;
+    if (max_db <= 0.01f) {
+        sc->lp1 = sc->lp2 = sc->env = sc->fl = sc->db_view = 0.0f;
+        sc->pk = 0.06f;
+        sc->g = 1.0f;
+        return;
+    }
+    a_rel = 1.0f - fm_expf(-1000.0f / ((rel_ms < 10.0f ? 10.0f : rel_ms) * FX_FS));
+    for (j = 0; j < n; j++) {
+        float x = brk[j] * inv_in, e;
+        lp1 += a_lp * (x - lp1);
+        lp2 += a_lp * (lp1 - lp2);
+        e = fm_fabsf(lp2);
+        env += (e > env ? a_att : a_rel) * (e - env);
+        if ((j & 3u) == 0u) {
+            float ex, amt, ddb, tg;
+            fl += a_fl4 * (e - fl);
+            ex = env - 0.85f * fl;
+            if (ex > pk)
+                pk = ex;
+            else {
+                pk += a_pk4 * (0.06f - pk);
+                if (pk < 0.06f)
+                    pk = 0.06f;
+            }
+            amt = (ex - 0.14f * pk) / (0.66f * pk);
+            if (amt < 0.0f) amt = 0.0f;
+            else if (amt > 1.0f) amt = 1.0f;
+            ddb = amt * max_db;
+            if (ddb > peak_db)
+                peak_db = ddb;
+            tg = ddb > 0.01f ? fm_db2lin(-ddb) : 1.0f;
+            g_step = (tg - g) * 0.25f;
+        }
+        g += g_step;
+        l[j] *= g;
+        r[j] *= g;
+    }
+    sc->lp1 = fm_flush(lp1);
+    sc->lp2 = fm_flush(lp2);
+    sc->env = fm_flush(env);
+    sc->fl = fm_flush(fl);
+    sc->pk = pk;
+    sc->g = g;
+    sc->db_view = peak_db > sc->db_view ? peak_db : fm_flush(sc->db_view * 0.94f);
+}

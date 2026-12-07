@@ -20,6 +20,24 @@ const stab_chord_t STAB_CHORD[STAB_NCHORDS] = {
     {"MIN7 LOW", 4, {-2, 0, 3, 7}},       /* the 7th under the root */
 };
 
+static const stab_chord_t *chord_x;     /* the added chords (stab_chords_extra) */
+static uint32_t chord_nx;
+
+void stab_chords_extra(const stab_chord_t *x, uint32_t n)
+{
+    chord_nx = x ? (n < STAB_NCHORDS_X ? n : STAB_NCHORDS_X) : 0u;
+    chord_x = x;
+}
+
+const stab_chord_t *stab_chord_at(uint32_t c)
+{
+    if (c < STAB_NCHORDS)
+        return &STAB_CHORD[c];
+    if (c - STAB_NCHORDS < chord_nx)
+        return &chord_x[c - STAB_NCHORDS];
+    return &STAB_CHORD[c % STAB_NCHORDS];
+}
+
 #define ST_K 16u                          /* the knobs' rate: every 16 samples */
 
 static float st_rand(stab_t *v)           /* -1..1 */
@@ -41,6 +59,7 @@ void stab_init(stab_t *v)
     v->key = 53;                          /* F3 */
     v->last16 = -1;
     v->last_ev = -1;
+    v->ens_quiet = STAB_ENS_N * 2u;
     for (i = 0; i < STAB_SLOTS; i++)
         v->v[i].wph = (float)i * 0.37f;
 }
@@ -53,7 +72,7 @@ void stab_line(stab_t *v, const stab_ev_t *ev, uint32_t n)
 
 void stab_notes(const stab_t *v, const stab_ev_t *e, int8_t *notes)
 {
-    const stab_chord_t *c = &STAB_CHORD[e->chord % STAB_NCHORDS];
+    const stab_chord_t *c = stab_chord_at(e->chord);
     int r = e->root, i;
     if (r > 6 && r < 12)                  /* (the roots folded into the octave round the key: the chords stay close; */
         r -= 12;                          /* 12 and up: an octave up, as asked) */
@@ -166,21 +185,29 @@ void stab_chord(stab_t *v, const int8_t *notes, int n, float vel, uint32_t sampl
         n = STAB_MAXN;
     s->n = (uint8_t)n;
     nrm = n == 5 ? 0.894f : n == 3 ? 1.155f : n == 2 ? 1.414f : n == 1 ? 2.0f : 1.0f;   /* 2 / sqrt(n): as loud as 4 */
-    for (i = 0; i < n; i++) {
-        stab_note_t *t = &s->nt[i];
-        float nv = i == n - 1 && n > 1 ? top : vel;   /* (the top note: its velocity random) */
-        t->note = (float)notes[i];
-        t->g = (0.55f + 0.45f * nv) * nrm;
-        t->e1 = st_rand(v) * p->drift * 0.5f;
-        t->e2 = st_rand(v) * p->drift * 0.5f;
-        t->b1 = b_mtof(t->note + t->e1 * 0.01f) * (2.0f / FX_FS);
-        t->b2 = b_mtof(t->note + 12.0f + t->e2 * 0.01f) * (2.0f / FX_FS);
-        t->inv_b1 = 1.0f / t->b1;
-        t->inv_b2 = 1.0f / t->b2;
-        t->ph1 = t->pm = t->ps = t->phs = 0.0f;
+    {
+        /* root near center, chord intervals spread alternating L/R (constant-power, mono-sum balanced) */
+        static const float PAN[STAB_MAXN] = {-0.12f, 0.42f, -0.48f, 0.62f, -0.62f};
+        for (i = 0; i < n; i++) {
+            stab_note_t *t = &s->nt[i];
+            float nv = i == n - 1 && n > 1 ? top : vel;   /* (the top note: its velocity random) */
+            float pan = n <= 1 ? 0.0f : PAN[i];
+            t->note = (float)notes[i];
+            t->g = (0.55f + 0.45f * nv) * nrm;
+            t->gl = 1.41421356f * fm_sin_turns((1.0f - pan) * 0.125f);
+            t->gr = 1.41421356f * fm_sin_turns((1.0f + pan) * 0.125f);
+            t->e1 = st_rand(v) * p->drift * 0.5f;
+            t->e2 = st_rand(v) * p->drift * 0.5f;
+            t->b1 = b_mtof(t->note + t->e1 * 0.01f) * (2.0f / FX_FS);
+            t->b2 = b_mtof(t->note + 12.0f + t->e2 * 0.01f) * (2.0f / FX_FS);
+            t->inv_b1 = 1.0f / t->b1;
+            t->inv_b2 = 1.0f / t->b2;
+            t->ph1 = t->pm = t->ps = t->phs = 0.0f;
+        }
     }
     s->vel = n > 1 ? 0.5f * (vel + top) : vel;
     fx_svf_reset(&s->flt);
+    fx_svf_reset(&s->flt_r);
     s->amp.v = 0.0f;
     s->on = 1;
     s->gate = samples ? samples : 1u;
@@ -249,7 +276,7 @@ void stab_clock(stab_t *v, int32_t tick, float samples_per_tick)
         if (e->step == (uint8_t)(s16 & 31)) {
             int8_t notes[STAB_MAXN];
             stab_notes(v, e, notes);
-            stab_chord(v, notes, STAB_CHORD[e->chord % STAB_NCHORDS].n, (float)e->vel * (1.0f / 127.0f),
+            stab_chord(v, notes, stab_chord_at(e->chord)->n, (float)e->vel * (1.0f / 127.0f),
                        (uint32_t)((float)e->len * 6.0f * samples_per_tick));
             v->last_ev = (int8_t)i;
             break;
@@ -291,20 +318,22 @@ static inline __attribute__((always_inline)) float st_osc_fast(int w, float *ph,
     return y;
 }
 
-/* a note's oscillators over h samples (at half the rate), added into x: phases in locals, saw offset hoisted */
-static inline __attribute__((always_inline)) void st_note(stab_note_t *t, float *x, uint32_t h, int w1, int w2,
-                                                          float i1, float inv1, float i2, float inv2, float is,
-                                                          float g, float g2, float gs)
+/* a note's oscillators over h samples (at half the rate), panned into xl/xr: phases in locals, saw offset hoisted */
+static inline __attribute__((always_inline)) void st_note(stab_note_t *t, float *xl, float *xr, uint32_t h, int w1,
+                                                          int w2, float i1, float inv1, float i2, float inv2, float is,
+                                                          float gl, float gr, float sub)
 {
     float ph1 = t->ph1, pm = t->pm, phs = t->phs;
     const float om1 = 1.0f - i1, om2 = 1.0f - i2;
     uint32_t j;
     if (w1 == 1) { ph1 += 0.5f; if (ph1 >= 1.0f) ph1 -= 1.0f; }
     if (w2 == 1) { pm += 0.5f; if (pm >= 1.0f) pm -= 1.0f; }
-    if (gs > 0.0f) {
+    if (sub > 0.0f) {
         for (j = 0; j < h; j++) {
             float y2 = st_osc_fast(w2, &pm, i2, inv2, om2);
-            x[j] += st_osc_fast(w1, &ph1, i1, inv1, om1) * g + y2 * g2 + (phs < 0.5f ? gs : -gs);
+            float y = st_osc_fast(w1, &ph1, i1, inv1, om1) + y2 * 0.7f + (phs < 0.5f ? sub : -sub);
+            xl[j] += y * gl;
+            xr[j] += y * gr;
             phs += is;
             if (phs >= 1.0f)
                 phs -= 1.0f;
@@ -313,64 +342,113 @@ static inline __attribute__((always_inline)) void st_note(stab_note_t *t, float 
     } else {
         for (j = 0; j < h; j++) {
             float y2 = st_osc_fast(w2, &pm, i2, inv2, om2);
-            x[j] += st_osc_fast(w1, &ph1, i1, inv1, om1) * g + y2 * g2;
+            float y = st_osc_fast(w1, &ph1, i1, inv1, om1) + y2 * 0.7f;
+            xl[j] += y * gl;
+            xr[j] += y * gr;
         }
     }
     if (w1 == 1) { ph1 -= 0.5f; if (ph1 < 0.0f) ph1 += 1.0f; }
     if (w2 == 1) { pm -= 0.5f; if (pm < 0.0f) pm += 1.0f; }
     t->ph1 = ph1, t->pm = pm;
 }
-static void st_note_sync(stab_note_t *t, float *x, uint32_t h, int w1, int w2, float i1, float inv1, float i2, float is,
-                         float g, float g2, float gs, float sync)   /* the high one hard-synced: its slave restarts with the master */
+static inline __attribute__((always_inline)) void st_note_sync(stab_note_t *t, float *xl, float *xr, uint32_t h, int w1, int w2,
+                                                               float i1, float inv1, float i2, float is, float gl, float gr,
+                                                               float sub, float sync)   /* hard-synced high osc */
 {
     float ph1 = t->ph1, pm = t->pm, ps = t->ps, phs = t->phs, si2 = i2 * sync;
     const float om1 = 1.0f - i1;
     uint32_t j;
     if (w1 == 1) { ph1 += 0.5f; if (ph1 >= 1.0f) ph1 -= 1.0f; }
-    for (j = 0; j < h; j++) {
-        float y2, m = pm + i2;
-        if (m >= 1.0f) {
-            m -= 1.0f;
-            ps = m * sync;
-        }
-        pm = m;
-        y2 = w2 == 0 ? fm_sin_turns(ps) : w2 == 1 ? 2.0f * ps - 1.0f : (ps < 0.5f ? 1.0f : -1.0f);
-        ps += si2;
-        if (ps >= 1.0f)
-            ps -= (float)(int32_t)ps;
-        if (gs > 0.0f) {
-            x[j] += st_osc_fast(w1, &ph1, i1, inv1, om1) * g + y2 * g2 + (phs < 0.5f ? gs : -gs);
+    if (sub > 0.0f) {
+        for (j = 0; j < h; j++) {
+            float y, y2, m = pm + i2;
+            if (m >= 1.0f) {
+                m -= 1.0f;
+                ps = m * sync;
+            }
+            pm = m;
+            y2 = w2 == 0 ? fm_sin_turns(ps) : w2 == 1 ? 2.0f * ps - 1.0f : (ps < 0.5f ? 1.0f : -1.0f);
+            ps += si2;
+            if (ps >= 1.0f)
+                ps -= (float)(int32_t)ps;
+            y = st_osc_fast(w1, &ph1, i1, inv1, om1) + y2 * 0.7f + (phs < 0.5f ? sub : -sub);
             phs += is;
             if (phs >= 1.0f)
                 phs -= 1.0f;
-        } else {
-            x[j] += st_osc_fast(w1, &ph1, i1, inv1, om1) * g + y2 * g2;
+            xl[j] += y * gl;
+            xr[j] += y * gr;
+        }
+        t->phs = phs;
+    } else {
+        for (j = 0; j < h; j++) {
+            float y, y2, m = pm + i2;
+            if (m >= 1.0f) {
+                m -= 1.0f;
+                ps = m * sync;
+            }
+            pm = m;
+            y2 = w2 == 0 ? fm_sin_turns(ps) : w2 == 1 ? 2.0f * ps - 1.0f : (ps < 0.5f ? 1.0f : -1.0f);
+            ps += si2;
+            if (ps >= 1.0f)
+                ps -= (float)(int32_t)ps;
+            y = st_osc_fast(w1, &ph1, i1, inv1, om1) + y2 * 0.7f;
+            xl[j] += y * gl;
+            xr[j] += y * gr;
         }
     }
     if (w1 == 1) { ph1 -= 0.5f; if (ph1 < 0.0f) ph1 += 1.0f; }
-    t->ph1 = ph1, t->pm = pm, t->ps = ps, t->phs = phs;
+    t->ph1 = ph1, t->pm = pm, t->ps = ps;
 }
 
-/* the voices at half the rate (HF: 22.05 kHz): each note's oscillators summed, then its chord's low-pass and level;
- * the chords summed, the notch, saturation; then up to 44.1 kHz between each two (linear: the stabs are low-passed) */
+/* Division-free C1-smooth cubic soft-clip (3 muls, 0 divides; odd-symmetric, zero DC) */
+static inline float stab_tanhf(float x)
+{
+    float u = fm_clampf(x, -1.5f, 1.5f);
+    return u - u * u * u * (4.0f / 27.0f);
+}
+
+/* 1-pole ~325 Hz HPF at 22.05 kHz (reuses dc state: blocks DC, clears <200 Hz mud, tames 400 Hz boxiness) */
+static inline float stab_hpf(fx_dc_t *d, float x)
+{
+    float y = 0.915f * (d->y1 + x - d->x1);
+    d->x1 = x;
+    d->y1 = fm_flush(y);
+    return y;
+}
+
+/* the voices at half the rate (HF: 22.05 kHz): each note panned into stereo L/R, stereo chord low-pass and level;
+ * stereo peak-linked limiter, notch, ~325 Hz HPF, tanh drive, stereo ensemble chorus, air shelf, then 2x linear up */
 #define HF (FX_FS * 0.5f)
-#define ST_LIM 0.7f                       /* the limiter's level */
-void stab_block(stab_t *v, float *out, uint32_t n)
+#define ST_LIM 0.55f                      /* clean limiter ceiling before drive (zero distortion at unity gain) */
+void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
 {
     const stab_sound_t *p = &v->p;
     uint32_t o, j;
     int k, i, w1 = STAB_W[p->waves % STAB_NWAVES][0], w2 = STAB_W[p->waves % STAB_NWAVES][1];
-    float sync = fm_clampf(p->sync, 1.0f, 8.0f), sub = p->sub, gain = fm_db2lin(p->level) * 0.56f, lmod = 0.0f;
+    float sync = fm_clampf(p->sync, 1.0f, 8.0f), sub = p->sub, gain = fm_db2lin(p->level) * 0.52f, lmod = 0.0f;
     float rel = p->rel * 0.001f, q = fm_clampf(p->q, 0.5f, 12.0f), inv_q = 1.0f / q;
     float drv_c = fm_clampf(p->drive, 1.0f, 10.0f);
     int notch_on = p->notch >= 100.0f, synced = sync > 1.01f;
     if (drv_c != v->last_drive) {
-        fx_drive_set(&v->drv, drv_c);
+        v->drv.k = fm_maxf(drv_c, 0.01f);
+        v->drv.norm = 1.0f / stab_tanhf(v->drv.k);
         v->last_drive = drv_c;
+    }
+    if (!v->v[0].on && !v->v[1].on && !v->v[2].on && v->ens_quiet >= STAB_ENS_N * 2u) {
+        for (j = 0; j < n; j++)
+            out_l[j] = out_r[j] = 0.0f;
+        v->shown_amp = 0.0f;
+        v->hl = v->hr = 0.0f;
+        return;
     }
     for (o = 0; o < n; o += ST_K) {
         uint32_t m = n - o < ST_K ? n - o : ST_K, h = m / 2u;
-        float mix[ST_K / 2u], x[ST_K / 2u];
+        float mix_l[ST_K / 2u], mix_r[ST_K / 2u], xl[ST_K / 2u], xr[ST_K / 2u];
+        if (!h) {
+            out_l[o] = v->hl;
+            out_r[o] = v->hr;
+            break;
+        }
         /* the noise: a new target at its rate, approached smoothly (Roar's noise, not an LFO) */
         v->nzph += p->nrate * (float)m * (1.0f / FX_FS);
         if (v->nzph >= 1.0f) {
@@ -392,16 +470,19 @@ void stab_block(stab_t *v, float *out, uint32_t n)
             l = p->lwave == STAB_LRAND ? v->lv : stab_lfo_at(p->lwave, v->lph);
             v->lsm += (l - v->lsm) * 0.3f;
             v->shown_lfo = v->lsm, v->shown_lph = v->lph;
-            lmod = p->ldepth * 0.5f * v->lsm;
+            lmod = p->ldepth * 0.5f * v->lsm + v->xoct;   /* (+ the LFO page's, routed to PADS) */
         }
         if (notch_on) {
             float hz = fm_clampf(p->notch * fm_exp2f(p->ndepth * v->nz), 40.0f, 9000.0f);
             fx_svf_set_r(&v->notch, hz * 2.0f, 1.0f / 0.9f);   /* (fx's filters think 44.1 kHz: at half the rate, twice) */
+            v->notch_r.g = v->notch.g;
+            v->notch_r.r = v->notch.r;
+            v->notch_r.h = v->notch.h;
             v->shown_notch = hz;
         } else
             v->shown_notch = 0.0f;
         for (j = 0; j < h; j++)
-            mix[j] = 0.0f;
+            mix_l[j] = mix_r[j] = 0.0f;
         for (k = 0; k < STAB_SLOTS; k++) {
             stab_voice_t *s = &v->v[k];
             float wob, wf, inv_wf, cut, a = 0.0f;
@@ -422,25 +503,32 @@ void stab_block(stab_t *v, float *out, uint32_t n)
                 inv_wf = 1.0f - u + u2;
             }
             for (j = 0; j < h; j++)
-                x[j] = 0.0f;
+                xl[j] = xr[j] = 0.0f;
             for (i = 0; i < s->n; i++) {  /* the notes' oscillators (base inc & reciprocal precomputed at note-on) */
                 stab_note_t *t = &s->nt[i];
                 float i1 = t->b1 * wf, inv1 = t->inv_b1 * inv_wf;
                 float i2 = t->b2 * inv_wf, inv2 = t->inv_b2 * wf, is;
-                float g = t->g * 0.5f, gs = sub * g, g2 = 0.7f * g;
+                float g = t->g * 0.5f, gl = g * t->gl, gr = g * t->gr;
                 if (i1 > 0.45f) i1 = 0.45f, inv1 = 1.0f / 0.45f;
                 if (i2 > 0.45f) i2 = 0.45f, inv2 = 1.0f / 0.45f;
                 is = i1 * 0.5f;
-                if (synced)
-                    st_note_sync(t, x, h, w1, w2, i1, inv1, i2, is, g, g2, gs, sync);
+                if (synced) switch (w1 * 3 + w2) {
+                case 4: st_note_sync(t, xl, xr, h, 1, 1, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                case 5: st_note_sync(t, xl, xr, h, 1, 2, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                case 7: st_note_sync(t, xl, xr, h, 2, 1, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                case 8: st_note_sync(t, xl, xr, h, 2, 2, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                case 3: st_note_sync(t, xl, xr, h, 1, 0, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                case 2: st_note_sync(t, xl, xr, h, 0, 2, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                default: st_note_sync(t, xl, xr, h, w1, w2, i1, inv1, i2, is, gl, gr, sub, sync); break;
+                }
                 else switch (w1 * 3 + w2) {   /* (the waves fixed per call: the loop without their branches) */
-                case 4: st_note(t, x, h, 1, 1, i1, inv1, i2, inv2, is, g, g2, gs); break;
-                case 5: st_note(t, x, h, 1, 2, i1, inv1, i2, inv2, is, g, g2, gs); break;
-                case 7: st_note(t, x, h, 2, 1, i1, inv1, i2, inv2, is, g, g2, gs); break;
-                case 8: st_note(t, x, h, 2, 2, i1, inv1, i2, inv2, is, g, g2, gs); break;
-                case 3: st_note(t, x, h, 1, 0, i1, inv1, i2, inv2, is, g, g2, gs); break;
-                case 2: st_note(t, x, h, 0, 2, i1, inv1, i2, inv2, is, g, g2, gs); break;
-                default: st_note(t, x, h, w1, w2, i1, inv1, i2, inv2, is, g, g2, gs); break;
+                case 4: st_note(t, xl, xr, h, 1, 1, i1, inv1, i2, inv2, is, gl, gr, sub); break;
+                case 5: st_note(t, xl, xr, h, 1, 2, i1, inv1, i2, inv2, is, gl, gr, sub); break;
+                case 7: st_note(t, xl, xr, h, 2, 1, i1, inv1, i2, inv2, is, gl, gr, sub); break;
+                case 8: st_note(t, xl, xr, h, 2, 2, i1, inv1, i2, inv2, is, gl, gr, sub); break;
+                case 3: st_note(t, xl, xr, h, 1, 0, i1, inv1, i2, inv2, is, gl, gr, sub); break;
+                case 2: st_note(t, xl, xr, h, 0, 2, i1, inv1, i2, inv2, is, gl, gr, sub); break;
+                default: st_note(t, xl, xr, h, w1, w2, i1, inv1, i2, inv2, is, gl, gr, sub); break;
                 }
             }
             cut = p->cut * fm_exp2f(p->env * s->fenv.v * (0.4f + 0.6f * s->vel) + lmod);
@@ -449,18 +537,26 @@ void stab_block(stab_t *v, float *out, uint32_t n)
             {
                 const float fg = s->flt.g, fr = s->flt.r, fh = s->flt.h;
                 float fs1 = s->flt.s1, fs2 = s->flt.s2;
+                float rs1 = s->flt_r.s1, rs2 = s->flt_r.s2;
                 if (s->amp.seg == 2 && s->amp.t + (float)m < 0.9f * s->amp.dur) {
                     const float ak = s->amp.k, k2 = ak * (2.0f - ak), ato = s->amp.to;
                     float av = s->amp.v;
                     for (j = 0; j < h; j++) {
                         float hp, bp, lp;
                         av += (ato - av) * k2;
-                        hp = (x[j] - fr * fs1 - fg * fs1 - fs2) * fh;
+                        hp = (xl[j] - fr * fs1 - fg * fs1 - fs2) * fh;
                         bp = fg * hp + fs1;
                         fs1 = fm_flush(fg * hp + bp);
                         lp = fg * bp + fs2;
                         fs2 = fm_flush(fg * bp + lp);
-                        mix[j] += lp * av;
+                        mix_l[j] += lp * av;
+
+                        hp = (xr[j] - fr * rs1 - fg * rs1 - rs2) * fh;
+                        bp = fg * hp + rs1;
+                        rs1 = fm_flush(fg * hp + bp);
+                        lp = fg * bp + rs2;
+                        rs2 = fm_flush(fg * bp + lp);
+                        mix_r[j] += lp * av;
                     }
                     s->amp.v = av;
                     s->amp.t += (float)m;
@@ -469,12 +565,19 @@ void stab_block(stab_t *v, float *out, uint32_t n)
                     const float av = s->amp.v;
                     for (j = 0; j < h; j++) {
                         float hp, bp, lp;
-                        hp = (x[j] - fr * fs1 - fg * fs1 - fs2) * fh;
+                        hp = (xl[j] - fr * fs1 - fg * fs1 - fs2) * fh;
                         bp = fg * hp + fs1;
                         fs1 = fm_flush(fg * hp + bp);
                         lp = fg * bp + fs2;
                         fs2 = fm_flush(fg * bp + lp);
-                        mix[j] += lp * av;
+                        mix_l[j] += lp * av;
+
+                        hp = (xr[j] - fr * rs1 - fg * rs1 - rs2) * fh;
+                        bp = fg * hp + rs1;
+                        rs1 = fm_flush(fg * hp + bp);
+                        lp = fg * bp + rs2;
+                        rs2 = fm_flush(fg * bp + lp);
+                        mix_r[j] += lp * av;
                     }
                     a = av;
                 } else {
@@ -482,16 +585,24 @@ void stab_block(stab_t *v, float *out, uint32_t n)
                         float e, hp, bp, lp;
                         env_tick(&s->amp);
                         e = env_tick(&s->amp);
-                        hp = (x[j] - fr * fs1 - fg * fs1 - fs2) * fh;
+                        hp = (xl[j] - fr * fs1 - fg * fs1 - fs2) * fh;
                         bp = fg * hp + fs1;
                         fs1 = fm_flush(fg * hp + bp);
                         lp = fg * bp + fs2;
                         fs2 = fm_flush(fg * bp + lp);
-                        mix[j] += lp * e;
+                        mix_l[j] += lp * e;
+
+                        hp = (xr[j] - fr * rs1 - fg * rs1 - rs2) * fh;
+                        bp = fg * hp + rs1;
+                        rs1 = fm_flush(fg * hp + bp);
+                        lp = fg * bp + rs2;
+                        rs2 = fm_flush(fg * bp + lp);
+                        mix_r[j] += lp * e;
                         a = e;
                     }
                 }
                 s->flt.s1 = fs1; s->flt.s2 = fs2;
+                s->flt_r.s1 = rs1; s->flt_r.s2 = rs2;
             }
             if (!s->gate && s->amp.seg == 0 && s->amp.v < 1e-3f)   /* (-60 dB: let go; its CPU back) */
                 s->on = 0;
@@ -500,31 +611,123 @@ void stab_block(stab_t *v, float *out, uint32_t n)
                 v->shown_amp = a;
             }
         }
-        {                                 /* a limiter before the drive: whatever the envelopes, the chords piling up
-                                           * and the resonance do, the drive sees the same level (its knob the grit) */
+        {                                 /* stereo peak-linked limiter before drive: same gain on L/R so image never tilts */
             float pk = 0.0f, g0 = v->lg, g1, dg, cg;
-            for (j = 0; j < h; j++)
-                pk = fm_maxf(pk, fm_fabsf(mix[j]));
+            for (j = 0; j < h; j++) {
+                float p_lr = fm_maxf(fm_fabsf(mix_l[j]), fm_fabsf(mix_r[j]));
+                pk = fm_maxf(pk, p_lr);
+            }
             v->lim = pk > v->lim ? pk : v->lim * 0.9986f;   /* (at once up; down in about 250 ms) */
             g1 = v->lim > ST_LIM ? ST_LIM / v->lim : 1.0f;
-            dg = (g1 - g0) * (1.0f / (float)(ST_K / 2u));
+            dg = (g1 - g0) * (h == ST_K / 2u ? (1.0f / (float)(ST_K / 2u)) : (1.0f / (float)h));
             cg = g0;
-            for (j = 0; j < h; j++) {     /* (the gain moving across the 8 samples: no step) */
+            for (j = 0; j < h; j++) {     /* (the gain moving across the h samples: no step) */
                 cg += dg;
-                mix[j] *= cg;
+                mix_l[j] *= cg;
+                mix_r[j] *= cg;
             }
             v->lg = g1;
         }
-        for (j = 0; j < h; j++) {
-            float y = mix[j], lp, bp, hp;
-            if (notch_on) {
-                fx_svf_tick(&v->notch, y, &lp, &bp, &hp);
-                y = lp + hp;
+        if (notch_on) {
+            const float ng = v->notch.g, nr = v->notch.r, nh = v->notch.h;
+            float ns1 = v->notch.s1, ns2 = v->notch.s2;
+            float nrs1 = v->notch_r.s1, nrs2 = v->notch_r.s2;
+            for (j = 0; j < h; j++) {
+                float hp, bp, lp;
+                hp = (mix_l[j] - nr * ns1 - ng * ns1 - ns2) * nh;
+                bp = ng * hp + ns1;
+                ns1 = fm_flush(ng * hp + bp);
+                lp = ng * bp + ns2;
+                ns2 = fm_flush(ng * bp + lp);
+                mix_l[j] = lp + hp;
+
+                hp = (mix_r[j] - nr * nrs1 - ng * nrs1 - nrs2) * nh;
+                bp = ng * hp + nrs1;
+                nrs1 = fm_flush(ng * hp + bp);
+                lp = ng * bp + nrs2;
+                nrs2 = fm_flush(ng * bp + lp);
+                mix_r[j] = lp + hp;
             }
-            y = fx_dc(&v->dc, fx_drive(&v->drv, y)) * gain;
-            out[o + 2u * j] = 0.5f * (v->hl + y);
-            out[o + 2u * j + 1u] = y;
-            v->hl = y;
+            v->notch.s1 = ns1; v->notch.s2 = ns2;
+            v->notch_r.s1 = nrs1; v->notch_r.s2 = nrs2;
         }
+        {   /* Juno-106 / JV-1080 style stereo ensemble chorus: quadrature 0.45 Hz LFO, 1.9..5.0 ms taps at 22.05 kHz */
+            const float ens_s = fm_sin_turns(v->ens_ph);
+            const float ens_c = fm_sin_turns(v->ens_ph + 0.25f);
+            const float ens_w = 34.0f * (FM_TWO_PI * 0.45f / HF);
+            const float dk = v->drv.k, dnorm = v->drv.norm;
+            float dl = 76.0f + 34.0f * ens_s, dr = 76.0f - 34.0f * ens_c;
+            float ddl = ens_w * ens_c, ddr = ens_w * ens_s;
+            uint8_t w = v->ens_w;
+            v->ens_ph += 0.45f * (float)m * (1.0f / FX_FS);
+            if (v->ens_ph >= 1.0f)
+                v->ens_ph -= 1.0f;
+            for (j = 0; j < h; j++) {
+                float yl = mix_l[j], yr = mix_r[j], wl, wr;
+                uint32_t di;
+                uint8_t i0, i1;
+                float fr;
+                yl = stab_tanhf(dk * stab_hpf(&v->dc, yl)) * dnorm;
+                yr = stab_tanhf(dk * stab_hpf(&v->dc_r, yr)) * dnorm;
+
+                v->ens_l[w] = (int16_t)fm_clampf(yl * 16384.0f, -32767.0f, 32767.0f);
+                v->ens_r[w] = (int16_t)fm_clampf(yr * 16384.0f, -32767.0f, 32767.0f);
+
+                di = (uint32_t)dl;
+                fr = dl - (float)di;
+                i0 = (uint8_t)((w - di) & (STAB_ENS_N - 1u));
+                i1 = (uint8_t)((i0 - 1u) & (STAB_ENS_N - 1u));
+                wl = ((float)v->ens_l[i0] + fr * (float)(v->ens_l[i1] - v->ens_l[i0])) * (1.0f / 16384.0f);
+
+                di = (uint32_t)dr;
+                fr = dr - (float)di;
+                i0 = (uint8_t)((w - di) & (STAB_ENS_N - 1u));
+                i1 = (uint8_t)((i0 - 1u) & (STAB_ENS_N - 1u));
+                wr = ((float)v->ens_r[i0] + fr * (float)(v->ens_r[i1] - v->ens_r[i0])) * (1.0f / 16384.0f);
+
+                w = (uint8_t)((w + 1u) & (STAB_ENS_N - 1u));
+                dl += ddl;
+                dr += ddr;
+
+                /* unity-RMS cross-fed stereo ensemble blend + output gain */
+                yl = (0.82f * yl + 0.24f * wr) * gain;
+                yr = (0.82f * yr + 0.24f * wl) * gain;
+
+                /* 1-pole high-frequency air shelf (+2.5..+2.9 dB at 4..10 kHz) to counter 2x linear upsample droop */
+                v->air_l = fm_flush(v->air_l + 0.45f * (yl - v->air_l));
+                v->air_r = fm_flush(v->air_r + 0.45f * (yr - v->air_r));
+                yl += 0.55f * (yl - v->air_l);
+                yr += 0.55f * (yr - v->air_r);
+
+                out_l[o + 2u * j] = 0.5f * (v->hl + yl);
+                out_l[o + 2u * j + 1u] = yl;
+                v->hl = yl;
+
+                out_r[o + 2u * j] = 0.5f * (v->hr + yr);
+                out_r[o + 2u * j + 1u] = yr;
+                v->hr = yr;
+            }
+            v->ens_w = w;
+        }
+        if (v->v[0].on || v->v[1].on || v->v[2].on)
+            v->ens_quiet = 0u;
+        else if (v->ens_quiet < STAB_ENS_N * 2u)
+            v->ens_quiet = (uint16_t)(v->ens_quiet + h);
+        if (m & 1u) {
+            out_l[o + 2u * h] = v->hl;
+            out_r[o + 2u * h] = v->hr;
+        }
+    }
+}
+
+void stab_block(stab_t *v, float *out, uint32_t n)
+{
+    uint32_t o, j;
+    for (o = 0; o < n; o += ST_K) {
+        uint32_t m = n - o < ST_K ? n - o : ST_K;
+        float l[ST_K], r[ST_K];
+        stab_block_stereo(v, l, r, m);
+        for (j = 0; j < m; j++)
+            out[o + j] = 0.5f * (l[j] + r[j]);
     }
 }

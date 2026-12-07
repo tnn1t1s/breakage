@@ -1,0 +1,71 @@
+# The delays' LOW CUT: SHIFT (OCT- held) + TONE (K3) on DELAY and on the SFX's delay; TONE alone is the low-pass.
+# Saved in a preset, and back at ~150 Hz (43) for a preset without it.
+wait 300
+expect dlylo 43
+expect sdlylo 43
+tap FX
+wait 200
+turn ALGO 3
+wait 200
+expect page 27
+expect dlytone 64
+press OCT-
+wait 100
+turn K3 5
+wait 200
+shot d1_lowcut.png
+release OCT-
+wait 100
+expect dlylo 53
+expect dlytone 64
+turn K3 2
+wait 200
+expect dlylo 53
+expect dlytone 68
+shot d2_tone.png
+# the SFX's delay: its own low cut
+tap HOME
+wait 100
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 200
+expect page 7
+turn ALGO 6
+wait 200
+expect page 13
+press OCT-
+wait 100
+turn K3 -10
+wait 200
+release OCT-
+wait 100
+expect sdlylo 23
+expect dlylo 53
+shot d3_sfx_lowcut.png
+# stored in slot 2 and loaded back after a change
+press SAVE
+wait 100
+tapkey w1
+wait 100
+release SAVE
+wait 300
+tap HOME
+wait 100
+tap FX
+wait 200
+turn ALGO 3
+wait 200
+press OCT-
+wait 100
+turn K3 20
+wait 200
+release OCT-
+expect dlylo 93
+tap SAVE
+wait 100
+tapkey w1
+wait 400
+expect dlylo 53
+expect sdlylo 23
