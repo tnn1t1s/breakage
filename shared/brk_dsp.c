@@ -494,17 +494,18 @@ void brk_drum_reset(brk_drum_sc_t *sc)
 
 static inline float duck_amt(float env, float *fl, float *pk, float e)
 {
-    float ex;
-    *fl += 0.00040f * (e - *fl);
-    ex = env - 0.85f * *fl;
-    if (ex > *pk)
-        *pk = ex;
+    float ex, f = *fl + 0.00040f * (e - *fl), p = *pk;
+    *fl = f;
+    ex = env - 0.85f * f;
+    if (ex > p)
+        p = ex;
     else {
-        *pk += 0.0000605f * (0.06f - *pk);
-        if (*pk < 0.06f)
-            *pk = 0.06f;
+        p += 0.0000605f * (0.06f - p);
+        if (p < 0.06f)
+            p = 0.06f;
     }
-    ex = (ex - 0.14f * *pk) / (0.66f * *pk);
+    *pk = p;
+    ex = (ex - 0.14f * p) / (0.66f * p);
     return ex < 0.0f ? 0.0f : ex > 1.0f ? 1.0f : ex;
 }
 
@@ -517,46 +518,57 @@ void brk_drum_duck(brk_drum_sc_t *sc, const brk_duck_cfg_t *c, const float *brk,
     const float a_bs_up = 0.000756f, a_bs_dn = 0.000151f; /* slow 30 ms / 150 ms */
     const float hit_dec = 0.99638f;               /* a hit's window: ~25 ms (every 4 samples) */
     const int split = c->mode == DUCK_SPLIT, duck = c->mode != DUCK_NONE && c->max_db > 0.01f;
-    const float sk = c->split_k, snare = c->snare, max_db = c->max_db, soft_db = c->soft_db;
+    const float sk = c->split_k, max_db = c->max_db, soft_db = c->soft_db;
+    const float snare = duck ? c->snare : 0.0f;
+    const int soft = soft_db > 0.01f, use_k = duck || soft, use_s = snare > 0.0f || soft;
     float a_rel = 1.0f - fm_expf(-1000.0f / ((c->rel_ms < 10.0f ? 10.0f : c->rel_ms) * FX_FS));
-    float klp1 = sc->klp1, klp2 = sc->klp2, kenv = sc->kenv, sh1 = sc->sh1, sh2 = sc->sh2, slp = sc->slp,
-          senv = sc->senv, zl = sc->zl, zr = sc->zr, bf = sc->bf, bs = sc->bs, hit = sc->hit;
-    float gk = sc->gk, gs = sc->gs, dk = sc->dk, ds = sc->ds, peak_db = 0.0f;
+    /* (every state a local for the block: only what the settings use is run) */
+    float klp1 = sc->klp1, klp2 = sc->klp2, kenv = sc->kenv, kfl = sc->kfl, kpk = sc->kpk;
+    float sh1 = sc->sh1, sh2 = sc->sh2, slp = sc->slp, senv = sc->senv, sfl = sc->sfl, spk = sc->spk;
+    float zl = sc->zl, zr = sc->zr, bf = sc->bf, bs = sc->bs, hit = sc->hit;
+    float gk = sc->gk, gs = sc->gs, dk = sc->dk, ds = sc->ds, peak_db = 0.0f, ka = 0.0f, sa = 0.0f;
     uint32_t j;
-    if (!duck && soft_db <= 0.01f) {
+    if (!use_k) {
         if (gk != 1.0f || gs != 1.0f)
             brk_drum_reset(sc);
         sc->db_view = fm_flush(sc->db_view * 0.94f);
         return;
     }
     for (j = 0; j < n; j++) {
-        float x = brk[j] * inv_in, e, xl = l[j], xr = r[j], bm;
+        float x = brk[j] * inv_in, ek, es = 0.0f, xl = l[j], xr = r[j];
         klp1 += a_lp * (x - klp1);
         klp2 += a_lp * (klp1 - klp2);
-        e = fm_fabsf(klp2);
-        kenv += (e > kenv ? a_att : a_rel) * (e - kenv);
-        sh1 += a_sh * (x - sh1);
-        e = x - sh1;
-        sh2 += a_sh * (e - sh2);
-        e -= sh2;
-        slp += a_sl * (e - slp);
-        e = fm_fabsf(slp);
-        senv += (e > senv ? a_att : a_rel) * (e - senv);
-        bm = 0.5f * fm_fabsf(xl + xr);
-        bf += (bm > bf ? a_bf_up : a_bf_dn) * (bm - bf);
-        bs += (bm > bs ? a_bs_up : a_bs_dn) * (bm - bs);
+        ek = fm_fabsf(klp2);
+        kenv += (ek > kenv ? a_att : a_rel) * (ek - kenv);
+        if (use_s) {
+            sh1 += a_sh * (x - sh1);
+            es = x - sh1;
+            sh2 += a_sh * (es - sh2);
+            es -= sh2;
+            slp += a_sl * (es - slp);
+            es = fm_fabsf(slp);
+            senv += (es > senv ? a_att : a_rel) * (es - senv);
+        }
+        if (soft) {
+            float bm = 0.5f * fm_fabsf(xl + xr);
+            bf += (bm > bf ? a_bf_up : a_bf_dn) * (bm - bf);
+            bs += (bm > bs ? a_bs_up : a_bs_dn) * (bm - bs);
+        }
         if ((j & 3u) == 0u) {
-            float ka = duck_amt(kenv, &sc->kfl, &sc->kpk, fm_fabsf(klp2));
-            float sa = duck_amt(senv, &sc->sfl, &sc->spk, e);
-            float h = ka > sa ? ka : sa, tdb = 0.0f, kdb, sdb, t;
-            hit = h > hit * hit_dec ? h : hit * hit_dec;
-            if (soft_db > 0.01f && bs > 1e-5f) {
-                t = (bf - 1.4f * bs) / bs;
-                t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
-                tdb = soft_db * t * hit;
+            float tdb = 0.0f, kdb, sdb;
+            ka = duck_amt(kenv, &kfl, &kpk, ek);
+            sa = use_s ? duck_amt(senv, &sfl, &spk, es) : 0.0f;
+            if (soft) {
+                float h = ka > sa ? ka : sa, t;
+                hit = h > hit * hit_dec ? h : hit * hit_dec;
+                if (bs > 1e-5f) {
+                    t = (bf - 1.4f * bs) / bs;
+                    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+                    tdb = soft_db * t * hit;
+                }
             }
             kdb = (duck ? ka * max_db : 0.0f) + tdb;
-            sdb = (duck ? sa * max_db * snare : 0.0f) + tdb;
+            sdb = sa * max_db * snare + tdb;
             if (!split) {
                 kdb = kdb > sdb ? kdb : sdb;
                 sdb = kdb;
@@ -564,11 +576,11 @@ void brk_drum_duck(brk_drum_sc_t *sc, const brk_duck_cfg_t *c, const float *brk,
             if (kdb > peak_db) peak_db = kdb;
             if (sdb > peak_db) peak_db = sdb;
             dk = ((kdb > 0.01f ? fm_db2lin(-kdb) : 1.0f) - gk) * 0.25f;
-            ds = ((sdb > 0.01f ? fm_db2lin(-sdb) : 1.0f) - gs) * 0.25f;
+            ds = split ? ((sdb > 0.01f ? fm_db2lin(-sdb) : 1.0f) - gs) * 0.25f : dk;
         }
         gk += dk;
-        gs += ds;
         if (split) {                              /* complementary: unducked, low + high is the bass exactly */
+            gs += ds;
             zl += sk * (xl - zl);
             zr += sk * (xr - zr);
             l[j] = zl * gk + (xl - zl) * gs;
@@ -578,8 +590,11 @@ void brk_drum_duck(brk_drum_sc_t *sc, const brk_duck_cfg_t *c, const float *brk,
             r[j] = xr * gk;
         }
     }
-    sc->klp1 = fm_flush(klp1); sc->klp2 = fm_flush(klp2); sc->kenv = fm_flush(kenv);
+    if (!split)
+        gs = gk, ds = dk;
+    sc->klp1 = fm_flush(klp1); sc->klp2 = fm_flush(klp2); sc->kenv = fm_flush(kenv); sc->kfl = kfl; sc->kpk = kpk;
     sc->sh1 = fm_flush(sh1); sc->sh2 = fm_flush(sh2); sc->slp = fm_flush(slp); sc->senv = fm_flush(senv);
+    sc->sfl = sfl; sc->spk = spk;
     sc->zl = fm_flush(zl); sc->zr = fm_flush(zr);
     sc->bf = fm_flush(bf); sc->bs = fm_flush(bs); sc->hit = fm_flush(hit);
     sc->gk = gk; sc->gs = gs; sc->dk = dk; sc->ds = ds;
