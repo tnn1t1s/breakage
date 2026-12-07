@@ -36,7 +36,7 @@ Use Breakage's lossless **BRG1** binary <-> JSON codec (`tools/brg1.py`) and USB
    ```
 
 ## Key Hardware Rules When Designing Patches
-- **Bass sound slot matching:** Each bassline `1..16` plays a fixed bass sound slot (`reese`, `foghorn`, `808`, `fm`, `womp`, `wobble`, `sub`, `neuro`). Edit the sound slot matching the chosen `parts.bass.pat_set`!
+- **Bass sound slot matching:** Each bassline `1..16` plays a fixed bass sound slot (`reese`, `foghorn`, `808`, `fm`, `womp`, `wobble`, `sub`, `neuro`). Edit the sound slot matching the chosen `parts.bass.pat_set`! A line's slot can be changed (PRESET on the BASS pages): `parts.bass.line_sounds`, 16 entries, each a sound name or `null` for the line's factory slot (absent: all factory).
 - **Global LFO vs Bass LFO:** When `global.lfo_to == "bass"` and `global.lfo_oct > 0`, it multiplies on top of the bass sound's own LFO. Avoid stacking two heavy wobbles unintentionally.
 - **Break PITCH lane (`parts.break.pitch_steps`, `parts.break.pitch_bars`):** 2 bars x 16 steps (`-12..+12` semitones) plus 2 bar offsets (`-12..+12`).
 - **Audio analysis:** If the user records their FM-1 output to a WAV file, run `python3 tools/mix_analyze.py recording.wav` to get true peak, LUFS, 8-band balance, mud/boxiness check, and stereo correlation diagnostics.
