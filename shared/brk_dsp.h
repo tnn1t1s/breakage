@@ -55,6 +55,25 @@ typedef struct {
     float db_view;                                /* live peak ducking in dB for MASTER meter */
 } brk_kick_sc_t;
 
+/* the drums keying the bass (#13 HITS>BASS, #14 SPLIT>BASS, #15 the softener): Break 1's kick (as brk_kick_duck) and
+ * its snare (1.5 .. 5 kHz), each with its own adaptive floor and peak */
+enum { DUCK_HITS, DUCK_SPLIT, DUCK_NONE };
+typedef struct {
+    int mode;                                     /* DUCK_HITS: the whole bass; DUCK_SPLIT: kick the sub, snare the rest;
+                                                   * DUCK_NONE: no duck (the softener alone) */
+    float max_db, snare, rel_ms;                  /* PUMP's depth, the snare's share (0..1), RELEASE */
+    float split_k;                                /* the crossover's one-pole k */
+    float soft_db;                                /* the softener's most (0 off) */
+} brk_duck_cfg_t;
+typedef struct {
+    float klp1, klp2, kenv, kfl, kpk;             /* the kick's detector */
+    float sh1, sh2, slp, senv, sfl, spk;          /* the snare's */
+    float zl, zr;                                 /* the split's low-passes */
+    float bf, bs, hit;                            /* the softener: the bass's fast and slow envelopes, a hit's window */
+    float gk, gs, dk, ds;                         /* the gains (below / above the split; alike when not split), steps */
+    float db_view;                                /* the deepest duck lately, for the meter */
+} brk_drum_sc_t;
+
 void brk_s9_set(s9_state_t *s9, float rate_hz);
 void brk_render_b1(const brk_b1_cfg_t *c, s9_state_t *s9, const int32_t *tk_buf, const float *f_buf,
                    const float *gain_buf, float *out, uint32_t km, float *phase0);
@@ -64,3 +83,6 @@ void brk_svf_hp(fx_svf_t *f, float *buf, uint32_t km);
 void brk_svf_lp(fx_svf_t *f, float *buf, uint32_t km);
 void brk_kick_duck(brk_kick_sc_t *sc, const float *brk, float inv_in,
                    float *l, float *r, uint32_t n, float max_db, float rel_ms);
+void brk_drum_reset(brk_drum_sc_t *sc);
+void brk_drum_duck(brk_drum_sc_t *sc, const brk_duck_cfg_t *c, const float *brk, float inv_in,
+                   float *l, float *r, uint32_t n);

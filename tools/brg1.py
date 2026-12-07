@@ -88,9 +88,12 @@ MASTER_FIELDS = [
     "color_type", "color_amt", "color_tone", "color_mix",
     "perc", "mel", "comp", "pump",
     "pump_by", "pump_rel", "pump_acc", "level",
+    "sc_hpf", "snare", "split", "soften",          # the DUCK page (issues #12-15)
 ]
 MASTER_COLOR = ["off", "tape", "sampler"]
-PUMP_BY_BEAT = 9  # PB_METRO: the only pump source Breakage keys (any other value is pinned to it on load)
+PUMP_BY_BEAT = 9  # PB_METRO (BEAT>ALL)
+PUMP_BY_HITS, PUMP_BY_SPLIT = 2, 3  # HITS>BASS, SPLIT>BASS (#13, #14); kick>bass 0, kick>all 1
+PUMP_BY_OK = (0, 1, PUMP_BY_HITS, PUMP_BY_SPLIT, PUMP_BY_BEAT)
 
 # Bank names (app/*.h)
 BREAK_NAMES = [
@@ -453,8 +456,11 @@ def encode(ir: dict) -> bytes:
                 mv = MASTER_COLOR.index(mv)
             if mname == "pump_by":
                 if isinstance(mv, str):
-                    mv = {"kick": 0, "kick>bass": 0, "kick_bass": 0, "kick>all": 1, "kick_all": 1, "beat": PUMP_BY_BEAT, "beat>all": PUMP_BY_BEAT}.get(mv.strip().lower(), PUMP_BY_BEAT)
-                mv = int(mv) if int(mv) in (0, 1, PUMP_BY_BEAT) else PUMP_BY_BEAT
+                    mv = {"kick": 0, "kick>bass": 0, "kick_bass": 0, "kick>all": 1, "kick_all": 1,
+                          "hits": PUMP_BY_HITS, "hits>bass": PUMP_BY_HITS, "split": PUMP_BY_SPLIT,
+                          "split>bass": PUMP_BY_SPLIT, "beat": PUMP_BY_BEAT,
+                          "beat>all": PUMP_BY_BEAT}.get(mv.strip().lower(), PUMP_BY_BEAT)
+                mv = int(mv) if int(mv) in PUMP_BY_OK else PUMP_BY_BEAT
             emit(PB_MASTER, 0, midx, struct.pack("<B", max(0, min(127, int(mv)))))
 
     # 5. PB_BASS (sparse overrides per sound)

@@ -476,3 +476,112 @@ void brk_kick_duck(brk_kick_sc_t *sc, const float *brk, float inv_in,
     sc->g = g;
     sc->db_view = peak_db > sc->db_view ? peak_db : fm_flush(sc->db_view * 0.94f);
 }
+
+/* ---- the drums keying the bass (#13, #14, #15). The kick's detector is brk_kick_duck's (a ~110 Hz 2-pole low-pass);
+ * the snare's hears 1.5 .. 5 kHz (two one-pole high-passes, a one-pole low-pass), where a snare's crack sits over a
+ * break's hats; each has an adaptive floor and peak, so only the loudest hits of the break (its kicks, its snares) key
+ * it. Every 4 samples: each drum's amount (0..1); the softener's: the bass in an attack (its fast envelope well over
+ * its slow one) while a hit's 25 ms window is open */
+void brk_drum_reset(brk_drum_sc_t *sc)
+{
+    uint8_t *z = (uint8_t *)sc;
+    uint32_t i;
+    for (i = 0; i < sizeof *sc; i++)
+        z[i] = 0;
+    sc->kpk = sc->spk = 0.06f;
+    sc->gk = sc->gs = 1.0f;
+}
+
+static inline float duck_amt(float env, float *fl, float *pk, float e)
+{
+    float ex;
+    *fl += 0.00040f * (e - *fl);
+    ex = env - 0.85f * *fl;
+    if (ex > *pk)
+        *pk = ex;
+    else {
+        *pk += 0.0000605f * (0.06f - *pk);
+        if (*pk < 0.06f)
+            *pk = 0.06f;
+    }
+    ex = (ex - 0.14f * *pk) / (0.66f * *pk);
+    return ex < 0.0f ? 0.0f : ex > 1.0f ? 1.0f : ex;
+}
+
+void brk_drum_duck(brk_drum_sc_t *sc, const brk_duck_cfg_t *c, const float *brk, float inv_in,
+                   float *l, float *r, uint32_t n)
+{
+    const float a_lp = 0.01555f, a_att = 0.018f;  /* (as brk_kick_duck) */
+    const float a_sh = 0.1925f, a_sl = 0.5103f;   /* 1.5 kHz, 5 kHz one-poles at 44.1 kHz */
+    const float a_bf_up = 0.0224f, a_bf_dn = 0.00227f;   /* the bass: fast 1 ms / 10 ms */
+    const float a_bs_up = 0.000756f, a_bs_dn = 0.000151f; /* slow 30 ms / 150 ms */
+    const float hit_dec = 0.99638f;               /* a hit's window: ~25 ms (every 4 samples) */
+    const int split = c->mode == DUCK_SPLIT, duck = c->mode != DUCK_NONE && c->max_db > 0.01f;
+    const float sk = c->split_k, snare = c->snare, max_db = c->max_db, soft_db = c->soft_db;
+    float a_rel = 1.0f - fm_expf(-1000.0f / ((c->rel_ms < 10.0f ? 10.0f : c->rel_ms) * FX_FS));
+    float klp1 = sc->klp1, klp2 = sc->klp2, kenv = sc->kenv, sh1 = sc->sh1, sh2 = sc->sh2, slp = sc->slp,
+          senv = sc->senv, zl = sc->zl, zr = sc->zr, bf = sc->bf, bs = sc->bs, hit = sc->hit;
+    float gk = sc->gk, gs = sc->gs, dk = sc->dk, ds = sc->ds, peak_db = 0.0f;
+    uint32_t j;
+    if (!duck && soft_db <= 0.01f) {
+        if (gk != 1.0f || gs != 1.0f)
+            brk_drum_reset(sc);
+        sc->db_view = fm_flush(sc->db_view * 0.94f);
+        return;
+    }
+    for (j = 0; j < n; j++) {
+        float x = brk[j] * inv_in, e, xl = l[j], xr = r[j], bm;
+        klp1 += a_lp * (x - klp1);
+        klp2 += a_lp * (klp1 - klp2);
+        e = fm_fabsf(klp2);
+        kenv += (e > kenv ? a_att : a_rel) * (e - kenv);
+        sh1 += a_sh * (x - sh1);
+        e = x - sh1;
+        sh2 += a_sh * (e - sh2);
+        e -= sh2;
+        slp += a_sl * (e - slp);
+        e = fm_fabsf(slp);
+        senv += (e > senv ? a_att : a_rel) * (e - senv);
+        bm = 0.5f * fm_fabsf(xl + xr);
+        bf += (bm > bf ? a_bf_up : a_bf_dn) * (bm - bf);
+        bs += (bm > bs ? a_bs_up : a_bs_dn) * (bm - bs);
+        if ((j & 3u) == 0u) {
+            float ka = duck_amt(kenv, &sc->kfl, &sc->kpk, fm_fabsf(klp2));
+            float sa = duck_amt(senv, &sc->sfl, &sc->spk, e);
+            float h = ka > sa ? ka : sa, tdb = 0.0f, kdb, sdb, t;
+            hit = h > hit * hit_dec ? h : hit * hit_dec;
+            if (soft_db > 0.01f && bs > 1e-5f) {
+                t = (bf - 1.4f * bs) / bs;
+                t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+                tdb = soft_db * t * hit;
+            }
+            kdb = (duck ? ka * max_db : 0.0f) + tdb;
+            sdb = (duck ? sa * max_db * snare : 0.0f) + tdb;
+            if (!split) {
+                kdb = kdb > sdb ? kdb : sdb;
+                sdb = kdb;
+            }
+            if (kdb > peak_db) peak_db = kdb;
+            if (sdb > peak_db) peak_db = sdb;
+            dk = ((kdb > 0.01f ? fm_db2lin(-kdb) : 1.0f) - gk) * 0.25f;
+            ds = ((sdb > 0.01f ? fm_db2lin(-sdb) : 1.0f) - gs) * 0.25f;
+        }
+        gk += dk;
+        gs += ds;
+        if (split) {                              /* complementary: unducked, low + high is the bass exactly */
+            zl += sk * (xl - zl);
+            zr += sk * (xr - zr);
+            l[j] = zl * gk + (xl - zl) * gs;
+            r[j] = zr * gk + (xr - zr) * gs;
+        } else {
+            l[j] = xl * gk;
+            r[j] = xr * gk;
+        }
+    }
+    sc->klp1 = fm_flush(klp1); sc->klp2 = fm_flush(klp2); sc->kenv = fm_flush(kenv);
+    sc->sh1 = fm_flush(sh1); sc->sh2 = fm_flush(sh2); sc->slp = fm_flush(slp); sc->senv = fm_flush(senv);
+    sc->zl = fm_flush(zl); sc->zr = fm_flush(zr);
+    sc->bf = fm_flush(bf); sc->bs = fm_flush(bs); sc->hit = fm_flush(hit);
+    sc->gk = gk; sc->gs = gs; sc->dk = dk; sc->ds = ds;
+    sc->db_view = peak_db > sc->db_view ? peak_db : fm_flush(sc->db_view * 0.94f);
+}

@@ -941,14 +941,24 @@ static void fx_load(int k, int pick)              /* a slot's effect and its own
     fx_set(fxslot_at(k), pick, fx_kn[k]);
 }
 static brk_kick_sc_t kick_sc = {0.0f, 0.0f, 0.0f, 0.0f, 0.06f, 1.0f, 0.0f};
-static int pump_norm_by(int v) { return (v == PB_KICK || v == PB_T1) ? v : PB_METRO; }
-static float pump_shown_db(void) { return master_get(MST, MS_PUMP_BY) == PB_METRO ? master_pump_db(MST) : kick_sc.db_view; }
-static const char *pump_mode_name(int v) { return v == PB_KICK ? "KICK>BASS" : v == PB_T1 ? "KICK>ALL" : "BEAT>ALL"; }
+static brk_drum_sc_t drum_sc PLAT_POOL;           /* HITS>BASS, SPLIT>BASS and the softener (#13-15); in .pool: .bss is full */
+static int pump_norm_by(int v) { return (v == PB_KICK || v == PB_T1 || v == PB_HITS || v == PB_SPLIT) ? v : PB_METRO; }
+static float pump_shown_db(void)
+{
+    int v = master_get(MST, MS_PUMP_BY);
+    return v == PB_METRO ? master_pump_db(MST) : (v == PB_HITS || v == PB_SPLIT) ? drum_sc.db_view : kick_sc.db_view;
+}
+static const char *pump_mode_name(int v)
+{
+    return v == PB_KICK ? "KICK>BASS" : v == PB_HITS ? "HITS>BASS" : v == PB_SPLIT ? "SPLIT>BASS" : v == PB_T1 ? "KICK>ALL"
+                                                                                                    : "BEAT>ALL";
+}
 static int pump_next_by(int v, int dir)
 {
-    static const uint8_t M[3] = {PB_KICK, PB_T1, PB_METRO};
-    int i = v == PB_KICK ? 0 : v == PB_T1 ? 1 : 2;
-    return M[(i + (dir >= 0 ? 1 : 2)) % 3];
+    static const uint8_t M[5] = {PB_KICK, PB_HITS, PB_SPLIT, PB_T1, PB_METRO};
+    int i = 0;
+    while (i < 4 && M[i] != v) i++;
+    return M[(i + (dir >= 0 ? 1 : 4)) % 5];
 }
 static void fx_start(void)
 {
@@ -973,6 +983,7 @@ static void fx_start(void)
     kick_sc.lp1 = kick_sc.lp2 = kick_sc.env = kick_sc.fl = kick_sc.db_view = 0.0f;
     kick_sc.pk = 0.06f;
     kick_sc.g = 1.0f;
+    brk_drum_reset(&drum_sc);
 }
 
 /* ---- the LFO (LFO): one threecycle, three stages (each its rate, shape and length in 16ths: shared/bass.c's, as the
@@ -1608,7 +1619,21 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 int pby = master_get(MST, MS_PUMP_BY);
                 float max_db = 24.0f * (float)master_get(MST, MS_PUMP) * (1.0f / 127.0f);
                 float rel_ms = master_pump_ms(master_get(MST, MS_PUMP_REL));
-                if (pby == PB_KICK) {
+                brk_duck_cfg_t dc;               /* the drums keying the bass (#13-15) */
+                dc.mode = pby == PB_HITS ? DUCK_HITS : pby == PB_SPLIT ? DUCK_SPLIT : DUCK_NONE;
+                dc.max_db = max_db;
+                dc.snare = (float)master_get(MST, MS_SNARE) * (1.0f / 127.0f);
+                dc.rel_ms = rel_ms;
+                dc.split_k = 1.0f - fm_expf(-6.2831853f * master_split_hz(master_get(MST, MS_SPLIT)) * (1.0f / FX_FS));
+                dc.soft_db = 6.0f * (float)master_get(MST, MS_SOFT) * (1.0f / 127.0f);
+                brk_drum_duck(&drum_sc, &dc, rb_brk, 1.0f / MIX_IN, rb_bass_l, rb_bass_r, m);
+                if (pby == PB_HITS || pby == PB_SPLIT) {
+                    kick_sc.db_view = 0.0f, kick_sc.g = 1.0f;
+                    for (j = 0; j < m; j++) {
+                        rb_l[j] = rb_bass_l[j] + rb_pad_l[j];
+                        rb_r[j] = rb_bass_r[j] + rb_pad_r[j];
+                    }
+                } else if (pby == PB_KICK) {
                     brk_kick_duck(&kick_sc, rb_brk, 1.0f / MIX_IN, rb_bass_l, rb_bass_r, m, max_db, rel_ms);
                     for (j = 0; j < m; j++) {
                         rb_l[j] = rb_bass_l[j] + rb_pad_l[j];
@@ -2301,7 +2326,7 @@ int app_sysex(const uint8_t *p, uint32_t n)
 /* each section opens on its view (the break's waveform, the bass line's steps, the mix's meters, the effects at work:
  * the knobs then work its first page, shown in the bottom bar); ALGO steps through its pages and back to the view */
 enum { PG_MAIN, PG_BREAKV, PG_BREAK, PG_BRKP, PG_BASSV, PG_BASS1, PG_BASS2, PG_SFXV, PG_SFX1, PG_SFX2, PG_SFX3, PG_SFX4, PG_SFX5, PG_SFX6, PG_PADSV, PG_PAD1, PG_PAD2, PG_PAD3, PG_PAD4, PG_PAD5, PG_MIXV, PG_MIX1, PG_MIX2, PG_MIX3,
-       PG_FXV, PG_MASTER, PG_TONE, PG_DELAY, PG_REVERB, PG_MOD, PG_LFOV, PG_LFO, PG_ST1, PG_ST2, PG_ST3, PG_SLOTS, PG_GLO1, PG_GLO2, PG_LAYERV, PG_LAYER1, NPG };
+       PG_FXV, PG_MASTER, PG_DUCK, PG_TONE, PG_DELAY, PG_REVERB, PG_MOD, PG_LFOV, PG_LFO, PG_ST1, PG_ST2, PG_ST3, PG_SLOTS, PG_GLO1, PG_GLO2, PG_LAYERV, PG_LAYER1, NPG };
 /* the sections: their pages (the first the view), the button that opens them (EDIT's go round: next), the bottom bar's
  * hint and what goes back; and each page's title and section */
 enum { SC_MAIN, SC_BREAK, SC_BASS, SC_HITS, SC_PADS, SC_MIX, SC_FX, SC_LFO, SC_SLOTS, SC_GLO, SC_LAYER, NSEC };
@@ -2313,7 +2338,7 @@ static const sec_t SEC[NSEC] = {
     [SC_HITS] = {PG_SFXV, 7, B_EDIT, SC_PADS, "ALGO page  EDIT pads", "HOME"},
     [SC_PADS] = {PG_PADSV, 6, B_EDIT, SC_MIX, "ALGO page  EDIT mix", "SELECT sound"},
     [SC_MIX] = {PG_MIXV, 4, B_EDIT, SC_BREAK, "ALGO page  EDIT break", "HOME"},
-    [SC_FX] = {PG_FXV, 6, B_FX, SC_MAIN, "ALGO page", "FX"},
+    [SC_FX] = {PG_FXV, 7, B_FX, SC_MAIN, "ALGO page", "FX"},
     [SC_LFO] = {PG_LFOV, 5, B_LFO, SC_MAIN, "SELECT preset  ALGO", "LFO"},
     [SC_SLOTS] = {PG_SLOTS, 1, NB, SC_MAIN, "", ""},  /* (SAVE opens it: slot_input) */
     [SC_GLO] = {PG_GLO1, 2, B_GLO, SC_MAIN, "ALGO page", "GLO"},
@@ -2329,7 +2354,7 @@ static const struct { const char *title; uint8_t sec; } PAGE[NPG] = {
     [PG_PAD4] = {"PAD MOTION", SC_PADS}, [PG_PAD5] = {"PAD LFO", SC_PADS},
     [PG_MIXV] = {"MIX", SC_MIX}, [PG_MIX1] = {"MIX DELAY", SC_MIX}, [PG_MIX2] = {"MIX REVERB", SC_MIX},
     [PG_MIX3] = {"MIX MOD", SC_MIX},
-    [PG_FXV] = {"FX", SC_FX}, [PG_MASTER] = {"MASTER", SC_FX}, [PG_TONE] = {"TONE", SC_FX}, [PG_DELAY] = {"DELAY", SC_FX},
+    [PG_FXV] = {"FX", SC_FX}, [PG_MASTER] = {"MASTER", SC_FX}, [PG_DUCK] = {"DUCK", SC_FX}, [PG_TONE] = {"TONE", SC_FX}, [PG_DELAY] = {"DELAY", SC_FX},
     [PG_REVERB] = {"REVERB", SC_FX}, [PG_MOD] = {"MOD", SC_FX},
     [PG_LFOV] = {"LFO", SC_LFO}, [PG_LFO] = {"LFO OUT", SC_LFO}, [PG_ST1] = {"STAGE 1", SC_LFO},
     [PG_ST2] = {"STAGE 2", SC_LFO}, [PG_ST3] = {"STAGE 3", SC_LFO},
@@ -2356,7 +2381,7 @@ enum { KN_NONE, KN_I32, KN_U8, KN_F, KN_SNDF, KN_SNDU8, KN_MST, KN_FX, KN_CUSTOM
 enum { KS_ADD, KS_EXP, KS_DIR, KS_TOGGLE };       /* a click adds step; multiplies by 2^(1 / step); +-1; flips */
 enum { F_MS, F_SMS, F_LIST, F_HZ, F_HZS, F_F1, F_MSR, F_X100, F_DB, F_PCT, F_PUMP, F_PUMPMS, F_LVL, F_EQ, F_DLYT,
        F_DLYTONE, F_DLYLO, F_TAPE, F_OCT, F_16, F_ST, F_SYNC, F_CT, F_NOTCH, F_SHAPE, F_ST1, F_TILT, F_DBF, F_RATIO, F_MS1,
-       F_SDLYT, F_BPM, F_N, F_PCTN, F_HPF, F_PAN };
+       F_SDLYT, F_BPM, F_N, F_PCTN, F_HPF, F_PAN, F_SCHPF, F_SPLIT, F_SOFT };
 enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME, KC_CLOCK, KC_FACTORY, KC_CONFIRM, KC_CPU, KC_XRUNS, KC_BPSTEP, KC_BPBAR };
 enum { KA_NONE, KA_BASS, KA_DLYW, KA_LFOHAND, KA_PAD, KA_DLYLO };   /* after a turn: the bass sound live, the delay's width, a preset left */
 typedef struct {
@@ -2558,6 +2583,11 @@ static const knob_t KN[NPG][4] = {
                    {.name = "RELEASE", .kind = KN_MST, .fmt = F_PUMPMS, .arg = MS_PUMP_REL, .hi = 127, .step = 2, .nscale = 1,
                     .nhi = 127},
                    {.name = "LEVEL", .kind = KN_MST, .fmt = F_LVL, .arg = MS_LEVEL, .hi = 127, .step = 2, .nscale = 1, .nhi = 127}},
+    [PG_DUCK] = {{.name = "SC HPF", .kind = KN_MST, .fmt = F_SCHPF, .arg = MS_SC_HPF, .hi = 127, .step = 2, .nscale = 1,
+                  .nhi = 127},
+                 K_PCT("SNARE", KN_MST, MS_SNARE, 0),
+                 {.name = "SPLIT", .kind = KN_MST, .fmt = F_SPLIT, .arg = MS_SPLIT, .hi = 127, .step = 2, .nscale = 1, .nhi = 127},
+                 {.name = "SOFTEN", .kind = KN_MST, .fmt = F_SOFT, .arg = MS_SOFT, .hi = 127, .step = 2, .nscale = 1, .nhi = 127}},
     [PG_TONE] = {{.name = "LOW", .kind = KN_MST, .fmt = F_EQ, .arg = MS_EQ_LO, .hi = 127, .step = 2, .nscale = 1, .nhi = 127},
                  {.name = "MID", .kind = KN_MST, .fmt = F_EQ, .arg = MS_EQ_MID, .hi = 127, .step = 2, .nscale = 1, .nhi = 127},
                  {.name = "HIGH", .kind = KN_MST, .fmt = F_EQ, .arg = MS_EQ_HI, .hi = 127, .step = 2, .nscale = 1, .nhi = 127},
@@ -2806,7 +2836,7 @@ static int preset_turn(int32_t d)                 /* returns 1 if handled in-pla
         act_k = 4; act_until = plat_ms() + 1200u; ui_dirty = 1;
         return 1;
     }
-    if (page == PG_MASTER) {
+    if (page == PG_MASTER || page == PG_DUCK) {
         int nxt = pump_next_by(master_get(MST, MS_PUMP_BY), d > 0 ? 1 : -1);
         master_set(MST, MS_PUMP_BY, nxt);
         pop("DUCK MODE", pump_mode_name(nxt), 1100u);
@@ -3120,7 +3150,7 @@ static void input(void)
             } else if (page == PG_BRKP) {
                 bp_eb ^= 1u;
                 act_k = 5; act_until = plat_ms() + 900u; ui_dirty = 1;
-            } else if (page == PG_MASTER) {
+            } else if (page == PG_MASTER || page == PG_DUCK) {
                 int nxt = pump_next_by(master_get(MST, MS_PUMP_BY), 1);
                 master_set(MST, MS_PUMP_BY, nxt);
                 pop("DUCK MODE", pump_mode_name(nxt), 1100u);
@@ -3355,6 +3385,9 @@ static void kn_text(const knob_t *k, float v, char *val)   /* how a value reads 
     case F_PCT: pct_text((int32_t)v, val); break;
     case F_PUMP: if (v > 0.0f) { f1_text(24.0f * v / 127.0f, val); cat(val, "dB"); } else cat(val, "OFF"); break;
     case F_PUMPMS: u_text((uint32_t)(master_pump_ms((int)v) + 0.5f), val); cat(val, "ms"); break;
+    case F_SCHPF: if (v > 0.0f) hz_text(master_sc_hz((int)v), val); else cat(val, "OFF"); break;
+    case F_SPLIT: hz_text(master_split_hz((int)v), val); break;
+    case F_SOFT: if (v > 0.0f) { f1_text(6.0f * v / 127.0f, val); cat(val, "dB"); } else cat(val, "OFF"); break;
     case F_LVL: if (v > 0.0f) { f1_text(lvl_db((int)v), val); cat(val, "dB"); } else cat(val, "OFF"); break;
     case F_EQ: f1_text((float)((int)v - 64) * (12.0f / 64.0f), u); if (v > 64.0f) cat(val, "+"); cat(val, u); cat(val, "dB"); break;
     case F_DLYT: dly_text(fx_kn[FX_DLY][0], val); break;
@@ -4664,6 +4697,22 @@ static void draw_fx_edit(void)
             if (rh > 0) cv_rect(224, 130 - rh, 11, rh, COL_FX);
             cv_rect(208, 12, 29, 2, COL_CLIP);    /* -1.9 dBFS limiter ceiling */
         }
+    } else if (page == PG_DUCK) {             /* the mode, then the duck and the comp's reduction as bars */
+        char u[24];
+        float dk = fall(NMT + 1, pump_shown_db()), gr = fall(NMT, master_gr_db(MST));
+        int32_t dw = (int32_t)(fclamp(dk * (1.0f / 24.0f), 0.0f, 1.0f) * 160.0f);
+        int32_t gw = (int32_t)(fclamp(gr * (1.0f / 16.0f), 0.0f, 1.0f) * 160.0f);
+        cv_text(6, 8, &FONT_L, pump_mode_name(master_get(MST, MS_PUMP_BY)), COL_TEXT_HI);
+        cv_text(6, 52, &FONT_T, "DUCK", COL_TEXT_MID);
+        cv_rect(60, 54, 160, 12, COL_SURF2);
+        if (dw > 0) cv_rect(60, 54, dw, 12, COL_BASS);
+        cv_text(6, 80, &FONT_T, "COMP", COL_TEXT_MID);
+        cv_rect(60, 82, 160, 12, COL_SURF2);
+        if (gw > 0) cv_rect(60, 82, gw, 12, COL_SFX);
+        u[0] = 0;
+        cat(u, "SC ");
+        if (master_get(MST, MS_SC_HPF)) hz_text(master_sc_hz(master_get(MST, MS_SC_HPF)), u + 3); else cat(u, "OFF");
+        cv_text(6, 108, &FONT_T, u, COL_TEXT_MID);
     } else if (page == PG_TONE) {
         float lo = ((float)master_get(MST, MS_EQ_LO) - 64.0f) * (12.0f / 64.0f);
         float mid = ((float)master_get(MST, MS_EQ_MID) - 64.0f) * (12.0f / 64.0f);
@@ -5015,7 +5064,7 @@ static void draw_page(void)
         cat(ctx_r, mix_win ? "SEL 2-5" : "SEL 1-4");
     } else if (sc == SC_FX) {
         if (page == PG_FXV) { dly_text(fx_kn[FX_DLY][0], ctx_l); cat(ctx_l, "  "); upper(fx_pick_name(fx_pick[FX_MOD]), u); cat(ctx_l, u); cat(ctx_r, "BUS"); }
-        else if (page == PG_MASTER) { cat(ctx_l, pump_mode_name(master_get(MST, MS_PUMP_BY))); cat(ctx_l, " -"); f1_text(pump_shown_db(), u); cat(ctx_l, u); cat(ctx_r, "SEL MODE"); }
+        else if (page == PG_MASTER || page == PG_DUCK) { cat(ctx_l, pump_mode_name(master_get(MST, MS_PUMP_BY))); cat(ctx_l, " -"); f1_text(pump_shown_db(), u); cat(ctx_l, u); cat(ctx_r, "SEL MODE"); }
         else if (page == PG_TONE) {
             int ct = master_get(MST, MS_CTYPE);
             cat(ctx_l, "3-BAND EQ");

@@ -299,12 +299,29 @@ the reverb type. Turn ALGORITHM for the other pages.
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | MASTER | COMP, 0 to 100 | PUMP, OFF to 24 dB | RELEASE, the pump's release | LEVEL into the limiter, OFF to about +6 dB |
+| DUCK | SC HPF, OFF or 30 to 300 Hz | SNARE, 0 to 100 | SPLIT, 60 to 300 Hz | SOFTEN, OFF to 6 dB |
 | TONE | LOW, -12 to +12 dB | MID, -12 to +12 dB | HIGH, -12 to +12 dB | TAPE, the colour's amount, OFF to 100 |
 | DELAY | TIME, 1/32 to 1/4, with dotted and triplet times | REPEATS, 0 to 100 | TONE, 800 Hz to about 19 kHz (hold OCT-: LOW CUT) | WIDTH, 0 to 100 |
 | REVERB | SIZE | DECAY (MOTION on plate) | TONE | DAMP |
 | MOD | Four knobs that depend on the effect: see below | | | |
 
 The pump ducks the bass and the pads on every beat. The delay and reverb tails are not ducked.
+
+SELECT on MASTER or DUCK picks what the pump follows:
+
+- KICK>BASS: Break 1's kicks duck the bass.
+- HITS>BASS: its kicks and its snares duck the bass. SNARE sets how much of PUMP the snares get.
+- SPLIT>BASS: the kicks duck only the bass below SPLIT, the snares only the bass above it. The bass keeps its body
+  and its growl except where each drum lives.
+- KICK>ALL: the kicks duck the bass and the pads.
+- BEAT>ALL: every beat of the clock ducks the bass and the pads.
+
+DUCK's other two knobs work in every mode:
+
+- SC HPF high-passes what the compressor listens to, not what you hear. With it on, the bass no longer pulls the
+  compressor down, so a snare that lands on a bass note keeps its crack. Start at about 100 to 150 Hz.
+- SOFTEN pulls down only the bass's own attacks, for about 25 ms, where a kick or a snare lands. It is subtler than
+  the pump.
 
 Hold OCT- (SHIFT) and turn TONE on DELAY, or on SFX DELAY, for LOW CUT: a high-pass on what goes into that delay,
 OFF (20 Hz) to 8 kHz, about 150 Hz at first. It keeps the kick and the bass out of the echoes, so the repeats stay

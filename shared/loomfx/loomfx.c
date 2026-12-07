@@ -1002,7 +1002,8 @@ int fx_awake(const fxslot_t *f)
  * and pump are perc, mel, comp, pump; then the out page's list */
 const char *const MC_NAME[NMC] = {"off", "tape", "sampler"};
 const char *const MS_NAME[NMS] = {"low", "mid", "high", "-", "color", "amount", "tone", "mix",
-                                  "drums", "melodic", "comp", "pump", "pump by", "release", "accent", "level"};
+                                  "drums", "melodic", "comp", "pump", "pump by", "release", "accent", "level",
+                                  "sc hpf", "snare", "split", "soften"};
 
 typedef struct { float b0, b1, b2, a1, a2; } biq_t;
 typedef struct { float x1, x2, y1, y2; } biqs_t;
@@ -1017,6 +1018,7 @@ struct master {
     uint8_t eq_on, comp_on;                   /* eq_on: bit b, band b moved off flat (a flat band is not run) */
     /* compressor (X0X's master.c) */
     float thr_db, slope, knee, a_att, a_rel, makeup, gr, ms, a_det, want, g_lin, g_step, gr_view;
+    float sc_k, sc_z[4];                      /* the detector's high-pass (#12): its one-pole k (0: off), two per side */
     uint8_t cr;
     /* PUMP (X0X's): its depth (dB), its envelope (dB) and the target it rises to; the rise and the release
      * as coefficients of MST_CR samples (it moves where the gain is computed) */
@@ -1104,6 +1106,9 @@ static void eq_coefs(master_t *m)
     }
 }
 
+float master_sc_hz(int v) { return v > 0 ? 30.0f * fm_exp2f((float)(v - 1) * (3.3219f / 126.0f)) : 0.0f; }   /* 30 .. 300 */
+float master_split_hz(int v) { return 60.0f * fm_exp2f((float)v * (2.3219f / 127.0f)); }                  /* 60 .. 300 */
+
 /* X0X's one-knob COMP: the threshold falls (-4 .. -32 dB), the ratio climbs (1.5:1 .. 6:1), the
  * makeup follows (0.85 of the reduction at the threshold); attack 2.6 ms, release 106 ms */
 static void comp_coefs(master_t *m)
@@ -1119,6 +1124,7 @@ static void comp_coefs(master_t *m)
     m->a_att = coef_ms(2.6f);
     m->a_rel = coef_ms(106.0f);
     m->a_det = coef_ms(8.0f);
+    m->sc_k = m->pot[MS_SC_HPF] ? onepole_k(master_sc_hz(m->pot[MS_SC_HPF])) : 0.0f;
     m->makeup = ri ? fm_db2lin(mk) : 1.0f;              /* (the pump alone: unity under it) */
     m->pump_db = 24.0f * (float)m->pot[MS_PUMP] * (1.0f / 127.0f);
     m->a_up = coef_ms(MST_PUMP_RISE_MS / (float)MST_CR);
@@ -1235,7 +1241,8 @@ static inline void color_block(master_t *m, float *l, float *r, uint32_t n)
 
 void master_init(master_t *m)
 {
-    static const uint8_t DEF[NMS] = {64, 64, 64, 0, MC_OFF, 40, 64, 127, 100, 100, 0, 0, PB_KICK, MS_PUMP_REL_DEF, 1, 100};
+    static const uint8_t DEF[NMS] = {64, 64, 64, 0, MC_OFF, 40, 64, 127, 100, 100, 0, 0, PB_KICK, MS_PUMP_REL_DEF, 1, 100,
+                                     0, 96, 64, 0};
     uint32_t i;
     uint8_t *z = (uint8_t *)m;
     for (i = 0; i < sizeof *m; i++)
@@ -1411,6 +1418,8 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
         float *la = m->la, *la_r = m->la_r;
         int32_t la_pos = m->la_pos, hold = m->hold;
         int cr = m->cr;
+        const float sc_k = m->sc_k;
+        float sc0 = m->sc_z[0], sc1 = m->sc_z[1], sc2 = m->sc_z[2], sc3 = m->sc_z[3];
         for (i = 0; i < n; i++) {
             float s = mel_l[i], sr = mel_r[i];
             lev = glide1(lev, glev);
@@ -1418,7 +1427,12 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
                 /* the level: mean square over ~8 ms of both sides, x2 so a sine reads its peak; the static
                  * curve every MST_CR samples; the reduction smoothed (attack / release) and ramped as a
                  * linear gain (X0X's master.c: read every sample, the gain chased each cycle of a bass) */
-                ms = fm_flush(a_det * ms + 0.5f * ((1.0f - a_det) * s * s + (1.0f - a_det) * sr * sr));
+                float ds = s, dsr = sr;           /* what the detector hears: high-passed if MS_SC_HPF (#12) */
+                if (sc_k > 0.0f) {
+                    sc0 += sc_k * (ds - sc0); ds -= sc0; sc1 += sc_k * (ds - sc1); ds -= sc1;
+                    sc2 += sc_k * (dsr - sc2); dsr -= sc2; sc3 += sc_k * (dsr - sc3); dsr -= sc3;
+                }
+                ms = fm_flush(a_det * ms + 0.5f * ((1.0f - a_det) * ds * ds + (1.0f - a_det) * dsr * dsr));
                 if (cr == 0) {
                     float lv = 2.0f * ms;
                     want = (lv > 1e-12f && slope > 0.0f) ? gr_of(m, 3.0103f * fm_log2f(lv)) : 0.0f;
@@ -1470,6 +1484,7 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
             }
         }
         m->ms = ms;
+        m->sc_z[0] = fm_flush(sc0); m->sc_z[1] = fm_flush(sc1); m->sc_z[2] = fm_flush(sc2); m->sc_z[3] = fm_flush(sc3);
         m->want = want;
         m->gr = gr;
         m->g_lin = g_lin;
