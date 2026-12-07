@@ -1,1131 +1,2080 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Deterministic Breakage FM-1 Signal Graph Extractor & Interactive HTML Renderer.
+"""Breakage FM-1 signal graph, read from the firmware source.
 
-Parses app/app.c directly to extract audio, modulation, dual-core, mixer, and UI
-topology, evaluates architectural graph invariants (I1..I9), prints a concise audit
-report, and writes tools/signal_graph.html with a consistent high-contrast layout.
+Reads app/app.c, app/app.h, app/web.c, app/fm1.toml, app/*_data.h, shared/*.c|h and shared/loomfx/* and
+rebuilds, from the code itself, every audio, modulation, clock and control path: the five parts' voice chains,
+their strips (mono or stereo), the send matrix, the three send FX and the SFX channel's own delay and
+compressor, the master chain in its real order, which core runs what (and the fallbacks), the LFOs and their
+targets, the cross-part links (pads harmonised to the bass line), both break readers, every knob on every
+page, the buttons and encoders, presets and scenes, MIDI clock, SysEx and the USB bank upload.
+
+Every node and edge carries the file:line it was found at. A path whose code can no longer be found is drawn
+red and fails invariant I10, so the page cannot silently go stale. Invariants I1..I18 print as a report;
+--strict exits 1 on any ERR.
+
+Output: tools/signal_graph.html (one self-contained page; every path in it is relative to the repo).
 """
 from __future__ import annotations
 
 import argparse
 import datetime
 import json
-import os
 import re
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 
-
-def find_line(src: str, pattern: str) -> int | None:
-    m = re.search(pattern, src, re.MULTILINE)
-    if not m:
-        return None
-    return src[:m.start()].count("\n") + 1
+# ----------------------------------------------------------------------------------------------------------
+# source access
+# ----------------------------------------------------------------------------------------------------------
 
 
-def extract_knobs(src: str, page_macro: str) -> list[str]:
-    """Extract knob labels for a given [PG_*] entry in KN[NPG][4]."""
-    kn_start = src.find("static const knob_t KN[NPG][4]")
-    scope = src[kn_start:] if kn_start >= 0 else src
-    m = re.search(rf"\[{re.escape(page_macro)}\]\s*=\s*\{{", scope)
-    if not m:
-        return []
-    i = m.end()
-    depth = 1
-    while i < len(scope) and depth > 0:
-        if scope[i] == "{":
+def strip_c(src: str) -> str:
+    """Comments blanked to spaces (newlines kept), so offsets and line numbers match the original."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == '"' or c == "'":
+            q = c
+            i += 1
+            while i < n and src[i] != q:
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+class Hit:
+    def __init__(self, rel: str, line: int, m: re.Match):
+        self.rel, self.line, self.m = rel, line, m
+
+    @property
+    def ref(self) -> str:
+        return f"{self.rel}:{self.line}"
+
+    def g(self, i=1):
+        return self.m.group(i)
+
+
+class Repo:
+    def __init__(self, root: Path):
+        self.root = root
+        self._raw: dict[str, str] = {}
+        self._code: dict[str, str] = {}
+        self._nl: dict[str, list[int]] = {}
+
+    def has(self, rel: str) -> bool:
+        return (self.root / rel).is_file()
+
+    def raw(self, rel: str) -> str:
+        if rel not in self._raw:
+            p = self.root / rel
+            self._raw[rel] = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+        return self._raw[rel]
+
+    def code(self, rel: str) -> str:
+        if rel not in self._code:
+            self._code[rel] = strip_c(self.raw(rel)) if rel.endswith((".c", ".h")) else self.raw(rel)
+        return self._code[rel]
+
+    def line(self, rel: str, pos: int) -> int:
+        if rel not in self._nl:
+            self._nl[rel] = [i for i, ch in enumerate(self.code(rel)) if ch == "\n"]
+        nl = self._nl[rel]
+        lo, hi = 0, len(nl)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if nl[mid] < pos:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo + 1
+
+    def find(self, rel: str, pat: str, span=None, flags=0) -> Hit | None:
+        src = self.code(rel)
+        a, b = span if span else (0, len(src))
+        m = re.compile(pat, flags | re.MULTILINE).search(src, a, b)
+        return Hit(rel, self.line(rel, m.start()), m) if m else None
+
+    def findall(self, rel: str, pat: str, span=None, flags=0) -> list[Hit]:
+        src = self.code(rel)
+        a, b = span if span else (0, len(src))
+        return [Hit(rel, self.line(rel, m.start()), m) for m in re.compile(pat, flags | re.MULTILINE).finditer(src, a, b)]
+
+    def func(self, rel: str, name: str):
+        """(start, end) of a function's body (inside its braces), or None."""
+        src = self.code(rel)
+        m = re.search(rf"^[A-Za-z_][^\n;=]*?\b{re.escape(name)}\s*\([^;{{]*\)\s*\{{", src, re.MULTILINE)
+        if not m:
+            return None
+        return (m.end(), match_brace(src, m.end() - 1))
+
+    def func_ref(self, rel: str, name: str) -> str | None:
+        s = self.func(rel, name)
+        return f"{rel}:{self.line(rel, s[0])}" if s else None
+
+
+def match_brace(src: str, open_pos: int) -> int:
+    """Index of the bracket closing the one at open_pos ({, ( or [)."""
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    o = src[open_pos]
+    c = pairs[o]
+    depth, i, n = 0, open_pos, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '"':
+            i += 1
+            while i < n and src[i] != '"':
+                i += 2 if src[i] == "\\" else 1
+        elif ch == o:
             depth += 1
-        elif scope[i] == "}":
+        elif ch == c:
             depth -= 1
+            if depth == 0:
+                return i
         i += 1
-    body = scope[m.end():i - 1]
-    labels = []
-    # Match explicit .name = "...", K_LEVEL("...", ...), K_PCT("...", ...), K_SENDS(...), K_MIX4(...)
-    for tok in re.finditer(
-        r'\.name\s*=\s*"([^"]+)"|K_LEVEL\(\s*"([^"]+)"|K_PCT\(\s*"([^"]+)"|K_SENDS\(([^)]+)\)|K_MIX4\(([^)]+)\)',
-        body,
-    ):
-        for g in tok.groups():
-            if g is not None:
-                labels.append(g.strip())
+    return n
+
+
+def split_top(s: str, sep: str = ",") -> list[str]:
+    out, depth, cur, i = [], 0, [], 0
+    while i < len(s):
+        ch = s[i]
+        if ch == '"':
+            j = i + 1
+            while j < len(s) and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == sep and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    if "".join(cur).strip():
+        out.append("".join(cur).strip())
+    return out
+
+
+def str_list(text: str) -> list[str]:
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', text)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# C facts: enums, arrays, macros, initialisers
+# ----------------------------------------------------------------------------------------------------------
+
+
+class CFacts:
+    def __init__(self, repo: Repo, files: list[str]):
+        self.repo = repo
+        self.enum_val: dict[str, int] = {}
+        self.enum_list: dict[str, list[str]] = {}   # first member -> members
+        self.macros: dict[str, tuple[list[str], str]] = {}
+        self.defines: dict[str, str] = {}
+        for rel in files:
+            src = repo.code(rel)
+            for m in re.finditer(r"\benum\s*\{([^}]*)\}", src):
+                prev, names = -1, []
+                for item in split_top(m.group(1)):
+                    if not item:
+                        continue
+                    if "=" in item:
+                        nm, ex = [x.strip() for x in item.split("=", 1)]
+                        v = self.eval(ex)
+                        prev = v if v is not None else prev + 1
+                    else:
+                        nm = item.strip()
+                        prev += 1
+                    if re.match(r"^\w+$", nm):
+                        self.enum_val[nm] = prev
+                        names.append(nm)
+                if names:
+                    self.enum_list[names[0]] = names
+            joined = src.replace("\\\n", " ")
+            for m in re.finditer(r"^\s*#define\s+(\w+)\(([^)]*)\)\s+(.*)$", joined, re.MULTILINE):
+                self.macros[m.group(1)] = ([a.strip() for a in m.group(2).split(",")], m.group(3))
+            for m in re.finditer(r"^\s*#define\s+(\w+)\s+([^\n]+)$", joined, re.MULTILINE):
+                self.defines.setdefault(m.group(1), m.group(2).strip())
+
+    def eval(self, ex: str):
+        ex = ex.strip()
+        for _ in range(4):
+            ex2 = re.sub(r"\b([A-Za-z_]\w*)\b",
+                         lambda m: str(self.enum_val[m.group(1)]) if m.group(1) in self.enum_val
+                         else (self.defines[m.group(1)] if m.group(1) in self.defines else m.group(1)), ex)
+            if ex2 == ex:
                 break
-    return labels
+            ex = ex2
+        ex = re.sub(r"(\d+)[uUlL]+\b", r"\1", ex)
+        ex = re.sub(r"(\d+\.?\d*)f\b", r"\1", ex)
+        if not re.match(r"^[\d\s+\-*/().<>&|^%~]+$", ex):
+            return None
+        try:
+            v = eval(ex, {"__builtins__": {}})   # digits and operators only (checked above)
+            return int(v) if isinstance(v, (int, float)) and float(v).is_integer() else v
+        except Exception:
+            return None
+
+    def members(self, first: str) -> list[str]:
+        return self.enum_list.get(first, [])
+
+    def define(self, name: str):
+        v = self.defines.get(name)
+        if v is None:
+            return None
+        v = re.sub(r"/\*.*?\*/", "", v).strip()
+        r = self.eval(v)
+        return r if r is not None else v
+
+    def expand_items(self, body: str) -> list[str]:
+        """Top-level initialiser items of a brace body, macros expanded (K_LEVEL(...) -> {.name = ..})."""
+        out = []
+        for it in split_top(body):
+            m = re.match(r"^(\w+)\s*\((.*)\)$", it, re.S)
+            if m and m.group(1) in self.macros:
+                params, mb = self.macros[m.group(1)]
+                args = split_top(m.group(2))
+                for p, a in zip(params, args):
+                    mb = re.sub(rf"\b{re.escape(p)}\b", a, mb)
+                out.extend(self.expand_items(mb))
+            elif it:
+                out.append(it)
+        return out
 
 
-def extract_string_array(src: str, var_name: str) -> list[str]:
-    m = re.search(rf"\b{re.escape(var_name)}\s*\[\s*\d*\s*\]\s*=\s*\{{([^}}]+)\}}", src)
-    if not m:
-        return []
-    return re.findall(r'"([^"]*)"', m.group(1))
+def designated(item: str) -> dict[str, str]:
+    item = item.strip()
+    if item.startswith("{") and item.endswith("}"):
+        item = item[1:-1]
+    d = {}
+    for part in split_top(item):
+        m = re.match(r"^\.(\w+)\s*=\s*(.+)$", part, re.S)
+        if m:
+            d[m.group(1)] = re.sub(r"\s+", " ", m.group(2).strip())
+    return d
 
 
-def analyze_app_c(app_path: Path) -> dict:
-    src = app_path.read_text(encoding="utf-8")
+def init_body(repo: Repo, rel: str, decl_pat: str) -> tuple[str, int] | None:
+    """The text inside `decl = { ... }` and its line."""
+    h = repo.find(rel, decl_pat + r"[^=;]*=\s*\{")
+    if not h:
+        return None
+    src = repo.code(rel)
+    o = h.m.end() - 1
+    return src[o + 1:match_brace(src, o)], h.line
 
-    # 1. Parts & Mixer
-    part_enum = re.search(r"enum\s*\{\s*(P_BREAK[^}]+)NPART\s*\}", src)
-    parts = re.findall(r"P_[A-Z0-9_]+", part_enum.group(1)) if part_enum else ["P_BREAK", "P_BASS", "P_HITS", "P_PADS"]
-    npart = len(parts)
-    nmix_m = re.search(r"#define\s+NMIX\s+(\d+)", src)
-    nmix = int(nmix_m.group(1)) if nmix_m else npart
-    has_mix_win = bool(re.search(r"\bmix_win\b", src))
-    has_mix_ord = bool(re.search(r"\bMIX_ORD\b", src))
-    mix_all_visible = (nmix >= npart) or (has_mix_win and has_mix_ord)
 
-    # 2. Knobs per key page
-    kn_home = extract_knobs(src, "PG_MAIN")
-    kn_brk1_p1 = extract_knobs(src, "PG_BREAKV")
-    kn_brk1_p2 = extract_knobs(src, "PG_BREAK")
-    kn_brk1_p3 = extract_knobs(src, "PG_BRKP")
-    kn_brk2_p1 = extract_knobs(src, "PG_LAYERV")
-    kn_brk2_p2 = extract_knobs(src, "PG_LAYER1")
-    kn_mixv = extract_knobs(src, "PG_MIXV")
-    kn_mix3 = extract_knobs(src, "PG_MIX3")
+def num(s: str):
+    try:
+        return float(re.sub(r"[fuU]$", "", s.strip()))
+    except Exception:
+        return None
 
-    # 3. Break 1 & Break 2 capabilities
-    b1 = {
-        "hpf": bool(re.search(r"\bb1_hpf\b", src)),
-        "tight": bool(re.search(r"\bb1_tight\b", src)),
-        "pitch": bool(re.search(r"\bb1_pitch\b", src)),
-        "pan": bool(re.search(r"\bb1_pan\b", src)),
-        "bars": bool(re.search(r"\bbars_i\b", src)),
-        "xfade": bool(re.search(r"\bxf_ms\b", src)),
-        "fit": bool(re.search(r"\bfit_slice\b", src)),
-        "nudge": bool(re.search(r"\bnudge_ms\b", src)),
-        "s950": bool(re.search(r"\bs9_run\b", src)),
-        "pitch_lane": bool(re.search(r"\bbp_st\b", src)),
-        "oct": bool(re.search(r"oct_part\b[\s\S]{0,220}SC_BREAK", src)),
-    }
-    b2 = {
-        "hpf": bool(re.search(r"\bl2_hpf\b", src)),
-        "tight": bool(re.search(r"\bl2_tight\b", src)),
-        "pitch": bool(re.search(r"\bl2_pitch\b", src)),
-        "pan": bool(re.search(r"\bl2_pan\b", src)),
-        "bars": bool(re.search(r"\bl2_bars_i\b", src)),
-        "xfade": bool(re.search(r"\bl2_xf_ms\b", src)),
-        "fit": bool(re.search(r"\bl2_fit_slice\b", src)),
-        "nudge": bool(re.search(r"\bl2_nudge_ms\b", src)),
-        "s950": False,
-        "pitch_lane": False,
-        "oct": bool(re.search(r"oct_part\b[\s\S]{0,220}SC_LAYER", src)),
-    }
 
-    # 4. Unconnected / dead wire checks
-    # I1: Break 2 MOD send reachable?
-    brk2_mod_in_dsp = bool(re.search(r"sg\[P_BRK2\]\[k\]", src))
-    brk2_mod_reachable = has_mix_win or bool(re.search(r"part\[P_BRK2\]\.send\[FX_MOD\]", src))
+def fmt_num(v) -> str:
+    if v is None:
+        return "?"
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v)
 
-    # I2: SFX REV unified?
-    has_sfx_vmix_var = bool(re.search(r"static\s+volatile\s+uint8_t\s+[^;]*\bsfx_vmix\b", src))
-    sfx_rev_dead_split = has_sfx_vmix_var and bool(re.search(r"fx\s*==\s*FX_REV\s*\?\s*&sfx_vmix", src))
 
-    # I5: Stereo pan applied into rb_pl / rb_pr?
-    stereo_pan_active = b1["pan"] and b2["pan"] and bool(re.search(r"\bb1_pl\b", src)) and bool(re.search(r"\bb2_pl\b", src))
+# ----------------------------------------------------------------------------------------------------------
+# the analysis
+# ----------------------------------------------------------------------------------------------------------
 
-    # I6: Global LFO routes
-    lfo_routes = extract_string_array(src, "ROUTE_S")
-    lfo_has_brk2_drums = len(lfo_routes) >= 4 and bool(re.search(r"\bLTO_BRK2\b", src)) and bool(re.search(r"\bLTO_DRUMS\b", src))
+APP = "app/app.c"
+APPH = "app/app.h"
+WEB = "app/web.c"
+TOML = "app/fm1.toml"
+BRK = "shared/brk_dsp.c"
+BRKH = "shared/brk_dsp.h"
+BASS = "shared/bass.c"
+STAB = "shared/stab.c"
+JFX = "shared/jfx.c"
+LOOM = "shared/loomfx/loomfx.c"
+LOOMH = "shared/loomfx/loomfx.h"
+MCLK = "shared/midiclock.c"
+PLAT = "base/include/plat.h"
 
-    # I7: HOME knobs & Break 2 visibility
-    home_bound_count = len(kn_home)
-    home_shows_brk2 = bool(re.search(r"draw_home[\s\S]{0,4500}BRK2", src)) and (home_bound_count >= 3)
+# which graph node each part's voice and strip is (the parts themselves come from the code's enum)
+PART_VOICE = {"P_BREAK": "brk1_voice", "P_BRK2": "brk2_voice", "P_BASS": "bass_voice", "P_PADS": "pads_voice",
+              "P_HITS": "sfx_voice"}
+PART_STRIP = {"P_BREAK": "brk1_strip", "P_BRK2": "brk2_strip", "P_BASS": "bass_strip", "P_PADS": "pads_strip",
+              "P_HITS": "sfx_chan"}
+PART_METER = {"P_BREAK": "MT_BRK", "P_BRK2": "MT_BRK2", "P_BASS": "MT_BASS", "P_PADS": "MT_PADS", "P_HITS": "MT_HITS"}
+PART_LABEL = {"P_BREAK": "Break 1", "P_BRK2": "Break 2", "P_BASS": "Bass", "P_PADS": "Pads", "P_HITS": "SFX"}
+FX_NODE = {"FX_DLY": "fx_dly", "FX_REV": "fx_rev", "FX_MOD": "fx_mod", "FX_SDLY": "sfx_chan"}
+MS_NODE = {"MS_EQ_LO": "m_eq", "MS_EQ_MID": "m_eq", "MS_EQ_HI": "m_eq", "MS_CTYPE": "m_color", "MS_CAMT": "m_color",
+           "MS_CTONE": "m_color", "MS_CMIX": "m_color", "MS_PERC": "m_sum", "MS_MEL": "m_sum", "MS_COMP": "m_comp",
+           "MS_PUMP": "m_sum", "MS_PUMP_BY": "m_sum", "MS_PUMP_REL": "m_sum", "MS_PUMP_ACC": "m_sum",
+           "MS_LEVEL": "m_level"}
+KC_NODE = {"KC_TEMPO": "clock", "KC_CLOCK": "clock", "KC_DLYTIME": "fx_dly", "KC_SDLYTIME": "sfx_chan",
+           "KC_TAPE": "m_color", "KC_BPSTEP": "brk1_voice", "KC_BPBAR": "brk1_voice", "KC_FACTORY": "presets",
+           "KC_CONFIRM": "presets", "KC_CPU": None, "KC_XRUNS": None}
+# a knob's variable -> the node it sets (first match wins)
+VAR_NODE = [
+    (r"^(b1_hpf|b1_pan)$", "brk1_strip"), (r"^(l2_hpf|l2_pan)$", "brk2_strip"),
+    (r"^(b1_\w+|xf_ms|nudge_ms|fit_slice|bars_i|bp_\w+)$", "brk1_voice"), (r"^l2_\w+$", "brk2_voice"),
+    (r"^part\[(P_\w+)\]\.db$", "strip"), (r"^part\[P_\w+\]\.send\[FX_\w+\]$", "send_mat"),
+    (r"^stab\.p\.", "pads_voice"), (r"^(sfx\.p\.\w+|sfx_pitch)$", "sfx_voice"),
+    (r"^(sfx_comp\.\w+|sfx_dmix)$", "sfx_chan"), (r"^(glfo\.\w+(\[\d+\])?|lfo_\w+)$", "glfo"),
+    (r"^dly_width$", "fx_dly"), (r"^slot_qi$", "presets"),
+]
+# view state the presets need not keep (focus, cursors, arming): not settings
+UI_ONLY = {"act_k", "act_until", "ui_dirty", "fact_arm", "bp_cur", "bp_eb", "mix_win", "page", "sel_fine", "sel_used",
+           "home_from", "map_up", "slot_cur", "slot_said", "msg_until", "pop_until", "bp_held", "shift_held"}
 
-    # I9: SysEx coverage
-    has_sysex_brk2 = bool(re.search(r"p\[2\]\s*==\s*0x57", src))
 
-    # Exact page-layout symmetry check for I4
-    brk_core_keys = ("hpf", "tight", "pitch", "pan", "bars", "xfade", "fit", "nudge")
-    brk_symmetric = all(b1[k] and b2[k] for k in brk_core_keys) and (kn_brk1_p1 == kn_brk2_p1) and (kn_brk1_p2 == kn_brk2_p2) and len(kn_brk1_p1) == 4 and len(kn_brk1_p2) == 4
+class Analysis:
+    def __init__(self, repo: Repo):
+        self.r = repo
+        self.probes: list[dict] = []
+        self.findings: list[dict] = []
+        files = [APP, APPH, BRKH, "shared/bass.h", "shared/stab.h", "shared/jfx.h", LOOMH, PLAT, "app/stab_data.h"]
+        self.cf = CFacts(repo, [f for f in files if repo.has(f)])
+        self.render = repo.func(APP, "app_render")
+        self.c1v = repo.func(APP, "c1_voices_job")
+        self.c1lag = repo.func(APP, "c1_run_lag_fx")
 
-    # Build live invariant audit list
-    invariants = [
-        {
-            "id": "I1",
-            "sev": "ok" if (brk2_mod_reachable or not brk2_mod_in_dsp) else "err",
-            "tag": "RESOLVED" if brk2_mod_reachable else "UNCONNECTED CONTROL",
-            "title": "Break 2 MOD Send Reachability" if brk2_mod_reachable else "Break 2 MOD Send Has No Knob Anywhere",
-            "nodes": ["brk2_dsp", "send_mat", "fx_mod", "ui_mix", "ui_brk2"],
-            "desc": (
-                "part[P_BRK2].send[FX_MOD] is wired in audio and directly editable via the 5-strip MIX MOD page (SELECT shifts K1..K4 across 1..4 / 2..5)."
-                if brk2_mod_reachable else
-                "part[P_BRK2].send[FX_MOD] is summed in audio and saved in BRG1 presets, yet NO knob on BREAK 2 FX or MIX MOD can edit it."
-            ),
-            "fix": "Verified: all 5x3 send edges map 1:1 to MIX controls." if brk2_mod_reachable else "Fix: Add Break 2 into 5-strip MIX with SELECT focus window so Level, DLY, REV, and MOD are all reachable."
-        },
-        {
-            "id": "I2",
-            "sev": "ok" if not sfx_rev_dead_split else "err",
-            "tag": "RESOLVED" if not sfx_rev_dead_split else "DEAD DSP INPUT",
-            "title": "Unified SFX Post-Delay Reverb Wire" if not sfx_rev_dead_split else "part[P_HITS].send[FX_REV] Is an Orphaned Input",
-            "nodes": ["sfx_voice", "sfx_chan", "send_mat", "fx_rev", "ui_mix"],
-            "desc": (
-                "part[P_HITS].send[FX_REV] is the single source of truth feeding the post-SFX-delay stereo reverb tap; pre-delay FX_REV sum skips P_HITS cleanly."
-                if not sfx_rev_dead_split else
-                "app_render sums rb_sfx * sg[P_HITS][FX_REV], but MIX REVERB K3 edits sfx_vmix instead. part[P_HITS].send[FX_REV] is an orphaned DSP input."
-            ),
-            "fix": "Verified: single parameter owns single wire (legacy PG_SFXVERB still loaded cleanly)." if not sfx_rev_dead_split else "Fix: Drive post-delay SFX reverb directly from part[P_HITS].send[FX_REV] and remove the duplicate pre-delay wire."
-        },
-        {
-            "id": "I3",
-            "sev": "ok" if mix_all_visible else "err",
-            "tag": "RESOLVED" if mix_all_visible else "BLIND MIXER",
-            "title": f"5-Strip MIX Console & 1:1 W1..W{npart} Mutes" if mix_all_visible else f"MIX Shows {nmix} Strips For {npart} Parts (W5 Blind)",
-            "nodes": ["ui_mix", "brk2_dsp", "meters"],
-            "desc": (
-                f"MIX renders all {npart} strips (BRK1, BRK2, BASS, SFX, PADS) with 5 live peak meters, 1:1 W1..W5 mute alignment, and a SELECT-shifted 4-knob focus bracket."
-                if mix_all_visible else
-                f"MIX (NMIX={nmix}) renders only 4 strips while W1..W{npart} mutes {npart} parts. Break 2 has no visible strip, meter, or fader in MIX."
-            ),
-            "fix": "Verified: all 5 parts visible, metered, and knob-focusable in MIX." if mix_all_visible else "Fix: Render 5 slim 48px strips + 5 meters in MIX with SELECT shifting K1..K4 between [1..4] and [2..5]."
-        },
-        {
-            "id": "I4",
-            "sev": "ok" if brk_symmetric else "warn",
-            "tag": "RESOLVED" if brk_symmetric else "PIPELINE ASYMMETRY",
-            "title": "Symmetric Break 1 & Break 2 Edit Backbone" if brk_symmetric else "Break 1 vs Break 2 Edit Pages & DSP Split In Half",
-            "nodes": ["brk1_voice", "brk1_dsp", "brk2_voice", "brk2_dsp", "ui_brk1", "ui_brk2"],
-            "desc": (
-                f"Both breaks share identical Page 1 TONE ({'/'.join(kn_brk1_p1)}) and Page 2 TIMING ({'/'.join(kn_brk1_p2)}), with independent BARS and XFADE. Break 1 keeps Page 3 PITCH LANE + S950."
-                if brk_symmetric else
-                f"Break 1 ({'/'.join(kn_brk1_p1 or kn_brk1_p2)}) and Break 2 ({'/'.join(kn_brk2_p1)}) have mismatched DSP & edit pages; Break 2 lacks BARS and borrows Break 1's xf_ms."
-            ),
-            "fix": "Verified: identical muscle memory across Break 1 & Break 2 with opinionated defaults." if brk_symmetric else "Fix: Unify Page 1 TONE (HPF/TIGHT/PITCH/PAN) + Page 2 TIMING (FIT/BARS/NUDGE/XFADE) on both breaks."
-        },
-        {
-            "id": "I5",
-            "sev": "ok" if stereo_pan_active else "warn",
-            "tag": "RESOLVED" if stereo_pan_active else "MONO BOTTLENECK",
-            "title": "Constant-Power Stereo PAN on Both Breaks" if stereo_pan_active else "All Dry Voices Sum Mono (No Break Stereo Pan)",
-            "nodes": ["brk1_dsp", "brk2_dsp", "bus_unduck", "bus_pump"],
-            "desc": (
-                "Both Break 1 (default C) and Break 2 (default R15) apply constant-power stereo pan directly into the stereo unducked bus (rb_pl / rb_pr), eliminating mono masking."
-                if stereo_pan_active else
-                "BRK1, BRK2, BASS, and PADS sum strictly mono (L = R) into rb_pl/rb_pr. Two layered breaks mask each other dead-center."
-            ),
-            "fix": "Verified: 0 B extra RAM, ~0.1% CPU, unity center gain." if stereo_pan_active else "Fix: Add constant-power stereo PAN (-100..+100) on Break 1 & Break 2 into rb_pl/rb_pr."
-        },
-        {
-            "id": "I6",
-            "sev": "ok" if lfo_has_brk2_drums else "warn",
-            "tag": "RESOLVED" if lfo_has_brk2_drums else "LFO ASYMMETRY",
-            "title": f"4-Target Global LFO ({' | '.join(lfo_routes)})" if lfo_has_brk2_drums else f"Global LFO Limited To {' | '.join(lfo_routes) or '2 Targets'}",
-            "nodes": ["glfo", "brk1_dsp", "brk2_dsp", "bass_voice", "ui_lfo"],
-            "desc": (
-                "Global 3-Cycle LFO routes to BASS, BRK 1, BRK 2, or DRUMS (sweeping both Break 1 and Break 2 in parallel while preserving independent stereo PAN and FX sends)."
-                if lfo_has_brk2_drums else
-                "Global LFO only routes to BASS or BREAK 1. Sweeping drums leaves Break 2 unfiltered and sticking out."
-            ),
-            "fix": "Verified: full drum-bus sweep with preserved stereo pan." if lfo_has_brk2_drums else "Fix: Expand ROUTE_S to BASS | BRK 1 | BRK 2 | DRUMS."
-        },
-        {
-            "id": "I7",
-            "sev": "ok" if home_shows_brk2 and home_bound_count >= 4 else "warn",
-            "tag": "RESOLVED" if home_shows_brk2 and home_bound_count >= 4 else "UI DEAD SLOTS",
-            "title": f"HOME 4-Knob Dock ({' / '.join(kn_home)}) + 5-Part Deck" if home_shows_brk2 and home_bound_count >= 4 else f"HOME Only Binds {home_bound_count}/4 Knobs ({', '.join(kn_home)})",
-            "nodes": ["ui_home", "brk2_dsp", "ui_brk2"],
-            "desc": (
-                f"HOME binds all 4 knobs ({', '.join(kn_home)}) and displays Break 2 live status & level alongside Break 1 across a 5-part deck."
-                if home_shows_brk2 and home_bound_count >= 4 else
-                f"HOME leaves {4 - home_bound_count} knob slots empty and gives Break 2 minimal/no visibility."
-            ),
-            "fix": "Verified: instant live balance of Tempo, Bass, Break 2, and Break 1 from HOME." if home_shows_brk2 and home_bound_count >= 4 else "Fix: Bind K3/K4 on HOME (e.g. BRK2 & BRK1 level) and show Break 2 in a 5-part deck."
-        },
-        {
-            "id": "I8",
-            "sev": "info",
-            "tag": "ARCHITECTURE NOTE",
-            "title": "FX_MOD Adaptive Core Split (CPU1 Lag vs CPU0 In-Time)",
-            "nodes": ["fx_mod", "send_mat", "bus_unduck"],
-            "desc": "Chorus offloads to CPU1 (1-block / 5.8ms ping-pong lag), while Phaser and LoFi run zero-latency on CPU0 to avoid comb filtering on parallel drum sends.",
-            "fix": "Intentional dual-core design: keeps CPU0 headroom high without phasing artifacts."
-        },
-        {
-            "id": "I9",
-            "sev": "ok" if has_sysex_brk2 else "warn",
-            "tag": "RESOLVED" if has_sysex_brk2 else "CONTROL GAPS",
-            "title": "SysEx Remote Parity (0x50 Brk1, 0x57 Brk2, 0x55 LFO)" if has_sysex_brk2 else "Missing Break 2 SysEx Remote & Shared 1-Slot Stage",
-            "nodes": ["ram_pool", "ui_brk2", "ui_home"],
-            "desc": (
-                "app_sysex supports Break 1 (0x50), SFX (0x56), Break 2 (0x57), and 4-target LFO route (0x55 w=4). 3-buffer mu-law pool shares 1 staging buffer cleanly."
-                if has_sysex_brk2 else
-                "app_sysex has 0x50 (Break 1) and 0x56 (SFX) but no Break 2 command, and 0x55 w=4 a=0 is binary. 3-buffer pool shares 1 staging buffer."
-            ),
-            "fix": "Verified: full SysEx remote control for Break 2 & 4-target LFO." if has_sysex_brk2 else "Fix: Add SysEx 0x57 (Break 2 select) and accept 0..3 for LFO route in 0x55."
-        },
-    ]
+    # a path the graph shows, and where the code says so
+    def probe(self, pid: str, what: str, rel: str, pat: str, span=None, flags=0) -> Hit | None:
+        h = self.r.find(rel, pat, span, flags)
+        self.probes.append({"id": pid, "what": what, "file": rel, "ref": h.ref if h else None})
+        return h
 
-    lines = {
-        "clock": find_line(src, r"mc_block\(plat_ticks24"),
-        "flash_bank": find_line(src, r"#define BRKB_MAGIC"),
-        "ram_pool": find_line(src, r"#define BK_SPLIT"),
-        "glfo": find_line(src, r"global LFO at 16-sample"),
-        "ui_home": find_line(src, r"\[PG_MAIN\]\s*="),
-        "ui_brk1": find_line(src, r"\[PG_BREAKV?\]\s*="),
-        "ui_brk2": find_line(src, r"\[PG_LAYERV\]\s*="),
-        "ui_mix": find_line(src, r"\[PG_MIXV\]\s*="),
-        "brk1_voice": find_line(src, r"const brkbuf_t \*bb = &BBUF\[play_b\]"),
-        "brk2_voice": find_line(src, r"const brkbuf_t \*bb2 = &BBUF\[play_b2\]"),
-        "bass_voice": find_line(src, r"bass_follow\(\);"),
-        "pads_voice": find_line(src, r"stab_block\(&stab"),
-        "sfx_voice": find_line(src, r"jfx_block\(&sfx"),
-        "brk1_dsp": find_line(src, r"rb_brk\[j\]\s*="),
-        "brk2_dsp": find_line(src, r"rb_brk2\[j\]\s*="),
-        "melodic_sum": find_line(src, r"rb_bass\[j\]\s*\+=\s*rb_pad\[j\]"),
-        "sfx_chan": find_line(src, r"fx_process\(fxslot_at\(FX_SDLY\)"),
-        "send_mat": find_line(src, r"for\s*\(k\s*=\s*0;\s*k\s*<\s*NFX;\s*k\+\+\)"),
-        "bus_unduck": find_line(src, r"rb_pl\[j\]\s*\+="),
-        "bus_pump": find_line(src, r"rb_l\[j\]\s*=\s*rb_r\[j\]\s*=\s*rb_bass\[j\]"),
-        "fx_dly": find_line(src, r"fx_tempo\(fxslot_at\(FX_DLY\)"),
-        "fx_rev": find_line(src, r"FX_REV"),
-        "fx_mod": find_line(src, r"c1_fjob\.lag_on\[k\]"),
-        "ui_lfo": find_line(src, r"\[PG_LFO\]\s*="),
-        "master": find_line(src, r"master_process\(MST"),
-        "dac_out": find_line(src, r"lr\[2u \* \(o \+ j\)\]"),
-        "meters": find_line(src, r"mt_pk\[k\]\s*="),
-    }
+    def find(self, rel, pat, span=None, flags=0):
+        return self.r.find(rel, pat, span, flags)
 
-    return {
-        "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "source_path": str(app_path),
-        "npart": npart,
-        "parts": parts,
-        "nmix": nmix,
-        "mix_all_visible": mix_all_visible,
-        "has_mix_win": has_mix_win,
-        "kn_home": kn_home,
-        "kn_brk1_p1": kn_brk1_p1,
-        "kn_brk1_p2": kn_brk1_p2,
-        "kn_brk1_p3": kn_brk1_p3,
-        "kn_brk2_p1": kn_brk2_p1,
-        "kn_brk2_p2": kn_brk2_p2,
-        "b1": b1,
-        "b2": b2,
-        "brk2_mod_reachable": brk2_mod_reachable,
-        "sfx_rev_dead_split": sfx_rev_dead_split,
-        "stereo_pan_active": stereo_pan_active,
-        "lfo_routes": lfo_routes,
-        "lfo_has_brk2_drums": lfo_has_brk2_drums,
-        "home_shows_brk2": home_shows_brk2,
-        "has_sysex_brk2": has_sysex_brk2,
-        "brk_symmetric": brk_symmetric,
-        "invariants": invariants,
-        "lines": lines,
-    }
+    def finding(self, sev: str, title: str, ref: str | None, text: str, kind: str):
+        self.findings.append({"sev": sev, "title": title, "ref": ref, "text": text, "kind": kind})
 
+    # ------------------------------------------------------------------------------------------------------
+    def run(self) -> dict:
+        r, cf = self.r, self.cf
+        d: dict = {}
+        d["parts"] = cf.members("P_BREAK")[:-1] if cf.members("P_BREAK") and cf.members("P_BREAK")[-1] == "NPART" else cf.members("P_BREAK")
+        d["fx"] = [x for x in cf.members("FX_DLY") if x != "NFX"]
+        mo = self.find(APP, r"MIX_ORD\[NPART\]\s*=\s*\{([^}]*)\}")
+        d["mix_ord"] = [x.strip() for x in mo.g().split(",")] if mo else []
+        d["nmix"] = cf.define("NMIX")
+        self.parse_parts(d)
+        self.parse_ui(d)
+        self.parse_breaks(d)
+        self.parse_engines(d)
+        self.parse_fx_master(d)
+        self.parse_cores(d)
+        self.parse_clock_remote(d)
+        self.parse_presets(d)
+        self.scan_dead_code(d)
+        g = self.build_graph(d)
+        d["graph"] = g
+        d["invariants"] = self.invariants(d, g)
+        d["probes"] = self.probes
+        d["findings"] = self.findings
+        return d
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_parts(self, d):
+        b = init_body(self.r, APP, r"static part_t part\[NPART\]")
+        parts = []
+        if b:
+            for i, it in enumerate(split_top(b[0])):
+                f = split_top(it.strip()[1:-1])
+                sends = [x.strip() for x in f[3].strip("{} ").split(",")] if len(f) > 3 else []
+                parts.append({"id": d["parts"][i] if i < len(d["parts"]) else f"#{i}", "db": f[2] if len(f) > 2 else "?",
+                              "sends": sends})
+        d["part_init"] = parts
+
+    # ------------------------------------------------------------------------------------------------------
+    def knob_from(self, it: str) -> dict:
+        k = designated(it)
+        kv = {"name": str_list(k.get("name", ""))[0] if str_list(k.get("name", "")) else None,
+              "kind": k.get("kind", "KN_NONE"), "fmt": k.get("fmt", ""), "after": k.get("after", ""),
+              "list": k.get("list"), "lo": k.get("lo"), "hi": k.get("hi"), "step": k.get("step"), "arg": k.get("arg"),
+              "var": None}
+        p = k.get("p", "")
+        m = re.match(r"^VP\(\s*&?\s*(.+?)\s*\)$", p)
+        if m:
+            kv["var"] = re.sub(r"\s+", "", m.group(1))
+        return kv
+
+    def parse_ui(self, d):
+        r, cf = self.r, self.cf
+        pages = [p for p in cf.members("PG_MAIN") if p != "NPG"]
+        d["pages"] = pages
+        # page titles + section
+        b = init_body(r, APP, r"static const struct \{ const char \*title; uint8_t sec; \} PAGE\[NPG\]")
+        ptitle, psec = {}, {}
+        if b:
+            for m in re.finditer(r"\[(PG_\w+)\]\s*=\s*\{\s*\"([^\"]*)\"\s*,\s*(SC_\w+)\s*\}", b[0]):
+                ptitle[m.group(1)], psec[m.group(1)] = m.group(2) or "HOME", m.group(3)
+        d["page_title"], d["page_sec"] = ptitle, psec
+        # sections
+        secs = {}
+        b = init_body(r, APP, r"static const sec_t SEC\[NSEC\]")
+        if b:
+            for m in re.finditer(r"\[(SC_\w+)\]\s*=\s*\{\s*(PG_\w+)\s*,\s*(\d+)\s*,\s*(\w+)\s*,\s*(SC_\w+)\s*,\s*\"([^\"]*)\"\s*,\s*\"([^\"]*)\"",
+                                 b[0]):
+                secs[m.group(1)] = {"first": m.group(2), "n": int(m.group(3)), "button": m.group(4), "next": m.group(5),
+                                    "hint": m.group(6), "back": m.group(7), "line": b[1]}
+        d["sections"] = secs
+        for sc, s in secs.items():
+            i0 = pages.index(s["first"]) if s["first"] in pages else 0
+            s["pages"] = pages[i0:i0 + s["n"]]
+        ring = self.find(APP, r"SEL_RING\[\d+\]\s*=\s*\{([^}]*)\}")
+        d["sel_ring"] = [x.strip() for x in ring.g().split(",")] if ring else []
+        d["sel_ring_ref"] = ring.ref if ring else None
+        # the knob table
+        kn = {}
+        b = init_body(r, APP, r"static const knob_t KN\[NPG\]\[4\]")
+        d["kn_ref"] = f"{APP}:{b[1]}" if b else None
+        if b:
+            for ent in split_top(b[0]):
+                m = re.match(r"^\[(PG_\w+)\]\s*=\s*\{(.*)\}$", ent, re.S)
+                if m:
+                    kn[m.group(1)] = [self.knob_from(it) for it in cf.expand_items(m.group(2))]
+        d["kn"] = kn
+        mix = []
+        b = init_body(r, APP, r"static const knob_t KN_MIX_TBL\[4\]\[NPART\]")
+        if b:
+            for row in split_top(b[0]):
+                mix.append([self.knob_from(it) for it in cf.expand_items(row.strip()[1:-1])])
+        d["kn_mix"] = mix
+        lb = init_body(r, APP, r"static const knob_t KN_LFO_BREAK\[2\]")
+        d["kn_lfo_break"] = [self.knob_from(it) for it in cf.expand_items(lb[0])] if lb else []
+        mw = self.find(APP, r"mix_win \^= 1u")
+        d["mix_win_max"] = 1 if mw else 0
+        d["mix_win_ref"] = mw.ref if mw else None
+        # what each knob is: its target(s), the node, whether the engine reads it
+        d["knobs"] = []
+        for pg in pages:
+            for i, k in enumerate(kn.get(pg, [])):
+                for t in self.resolve(d, k):
+                    t.update({"page": pg, "k": i + 1})
+                    d["knobs"].append(t)
+        # the keys' owner per section, the MIX mutes, the buttons, the encoders
+        kp = self.find(APP, r"static int key_part\(void\)[\s\S]*?return ([^;]+);")
+        sec_part = {}
+        if kp:
+            for m in re.finditer(r"s == (SC_\w+) \? (P_\w+)", kp.g()):
+                sec_part[m.group(1)] = m.group(2)
+            dm = re.search(r": (P_\w+)\s*$", kp.g())
+            d["key_default"] = dm.group(1) if dm else "P_BREAK"
+        d["key_part"], d["key_part_ref"] = sec_part, kp.ref if kp else None
+        mute = self.find(APP, r"part\[MIX_ORD\[k\]\]\.mute \^= 1u")
+        d["mix_mute_ref"] = mute.ref if mute else None
+        inp = r.func(APP, "input")
+        btn = {}
+        for h in r.findall(APP, r"(down|up) & \(1u << (B_\w+)\)", inp):
+            btn.setdefault(h.g(2), h.ref)
+        for h in r.findall(APP, r"\(bt >> (B_\w+)", inp):
+            btn.setdefault(h.g(1), h.ref)
+        for h in r.findall(APP, r"SEC\[ss\]\.button"):
+            btn.setdefault("SEC[].button", h.ref)
+        d["buttons"] = btn
+        d["buttons_all"] = [b_ for b_ in cf.members("B_FX") if b_ != "NB"]
+        enc = {}
+        for h in r.findall(APP, r"plat_enc\((EN_\w+)\)"):
+            enc.setdefault(h.g(1), h.ref)
+        d["encoders"] = enc
+        d["encoders_all"] = [e for e in cf.members("EN_SELECT") if e != "NE"]
+        # PRESET's in-place targets
+        pt = r.func(APP, "preset_turn")
+        cov = []
+        if pt:
+            for h in r.findall(APP, r"if \((sc == SC_\w+[^)]*|page == PG_\w+(?: \|\| page == PG_\w+)*)\)\s*\{\s*([^;]+);", pt):
+                cov.append({"cond": h.g(1), "act": h.g(2).strip(), "ref": h.ref})
+        d["preset_turn"] = cov
+        env = self.find(APP, r"static int env_page\(void\)[\s\S]*?return ([^;]+);")
+        d["env_page"] = {m.group(1): m.group(2) for m in re.finditer(r"s == (SC_\w+) \? (PG_\w+)", env.g())} if env else {}
+        d["env_ref"] = env.ref if env else None
+        octp = self.find(APP, r"static int oct_part\(void\)[\s\S]*?return (s == [^;]+);")
+        d["oct_part"] = {m.group(1): m.group(2) for m in re.finditer(r"s == (SC_\w+) \? (P_\w+)", octp.g())} if octp else {}
+        d["oct_ref"] = octp.ref if octp else None
+
+    def resolve(self, d, k: dict) -> list[dict]:
+        """A knob's targets: what it writes, the node, whether something past the UI reads it."""
+        kind, cf = k["kind"], self.cf
+        outs = []
+        if kind == "KN_MIX":
+            row, col = divmod(int(cf.eval(k["arg"]) or 0), 4)
+            for w in range(0, d.get("mix_win_max", 0) + 1):
+                if row < len(d["kn_mix"]) and col + w < len(d["mix_ord"]):
+                    p = d["mix_ord"][col + w]
+                    pi = d["parts"].index(p) if p in d["parts"] else -1
+                    t = d["kn_mix"][row][pi] if 0 <= pi < len(d["kn_mix"][row]) else None
+                    if t:
+                        o = self.resolve(d, t)
+                        for x in o:
+                            x["via"] = f"MIX window {w + 1}: strip {col + w + 1}"
+                        outs += o
+            return outs
+        if kind == "KN_ROUTE":
+            i = int(cf.eval(k["arg"]) or 0)
+            bass1 = d["kn"].get("PG_BASS1", [])
+            for when, t in (("ROUTE=BASS", bass1[i] if i < len(bass1) else None),
+                            ("ROUTE=BRK 1/BRK 2/DRUMS", d["kn_lfo_break"][i] if i < len(d["kn_lfo_break"]) else None)):
+                if t:
+                    o = self.resolve(d, t)
+                    for x in o:
+                        x["via"] = when
+                    outs += o
+            return outs
+        name = k["name"]
+        t = {"name": name, "kind": kind, "target": "", "node": None, "read": None, "read_ref": None, "via": "",
+             "range": "", "saved": None}
+        lo, hi = k.get("lo"), k.get("hi")
+        if k.get("list") and k["list"] != "0":
+            lst = self.find(APP, rf"\b{re.escape(k['list'])}\[\d*\]\s*=\s*\{{([^}}]*)\}}")
+            if not lst:
+                lst = self.find(STAB, rf"\b{re.escape(k['list'])}\[[\w ]*\]\s*=\s*\{{([^}}]*)\}}") or \
+                    self.find(JFX, rf"\b{re.escape(k['list'])}\[[\w ]*\]\s*=\s*\{{([^}}]*)\}}")
+            t["range"] = " / ".join(str_list(lst.g())) if lst else k["list"]
+        elif lo is not None or hi is not None:
+            t["range"] = f"{fmt_num(cf.eval(lo) if lo else 0)} .. {fmt_num(cf.eval(hi) if hi else 0)}"
+        if kind in ("KN_I32", "KN_U8", "KN_F") and k["var"]:
+            v = k["var"]
+            t["target"] = v
+            for pat, node in VAR_NODE:
+                m = re.match(pat, v)
+                if m:
+                    t["node"] = PART_STRIP.get(m.group(1)) if node == "strip" else node
+                    break
+            t["read"], t["read_ref"] = self.var_read(v)
+        elif kind in ("KN_SNDF", "KN_SNDU8"):
+            f = re.search(r"SNDOFF\((\w+)\)", k["arg"] or "")
+            fld = f.group(1) if f else "?"
+            t["target"], t["node"] = f"bass sound .{fld} (the line's sound)", "bass_voice"
+            h = self.find(BASS, rf"(p|v->p)->{fld}\b|v->p\.{fld}\b|p->{fld}\b")
+            t["read"], t["read_ref"] = bool(h), h.ref if h else None
+        elif kind == "KN_MST":
+            ms = (k["arg"] or "").strip()
+            t["target"], t["node"] = f"master {ms}", MS_NODE.get(ms)
+            h = self.find(LOOM, rf"pot\[{ms}\]|p == {ms}\b")
+            t["read"], t["read_ref"] = bool(h), h.ref if h else None
+        elif kind == "KN_FX":
+            a = cf.eval(k["arg"] or "0") or 0
+            slots = {v: k_ for k_, v in cf.enum_val.items() if k_.startswith("FX_") and k_ not in ("NFX", "NFXS")}
+            sl = slots.get(a // 4, "?")
+            t["target"], t["node"] = f"fx_kn[{sl}][{a % 4}] -> fx_set", FX_NODE.get(sl)
+            if not name:
+                t["name"] = f"(effect's knob {a % 4 + 1})"
+            h = self.find(LOOM, r"f->knob\[i\] = knob\[i\]")
+            t["read"], t["read_ref"] = bool(h), h.ref if h else None
+        elif kind == "KN_CUSTOM":
+            kc = (k["arg"] or "").strip()
+            t["target"], t["node"] = f"kn_custom_turn {kc}", KC_NODE.get(kc)
+            if kc in ("KC_CPU", "KC_XRUNS"):
+                t["target"] = f"{kc} (a read-out: turning does nothing)"
+                h = self.find(APP, rf"k->arg == {kc}\) return")
+                t["read"], t["read_ref"] = True, h.ref if h else None
+            else:
+                h = self.find(APP, rf"c == {kc}\b")
+                t["read"], t["read_ref"] = bool(h), h.ref if h else None
+        elif kind == "KN_NONE":
+            t["target"], t["read"] = "(no knob)", None
+        outs.append(t)
+        return outs
+
+    def var_read(self, v: str):
+        """Is a knob's variable read anywhere past the UI (the render, an engine, the main loop's logic)?"""
+        r = self.r
+        excl_fn = ["pre_take", "pre_put", "say_state", "app_expect", "kn_text", "box", "kn_get",
+                   "oct_sign", "draw_home", "draw_page", "draw_map", "draw_slots"]
+        src = r.code(APP)
+        excl = []
+        for fn in excl_fn:
+            s = r.func(APP, fn)
+            if s:
+                excl.append(s)
+        for m in re.finditer(r"^static void (draw_\w+|wave_peaks\w*)\(", src, re.MULTILINE):
+            s = r.func(APP, m.group(1))
+            if s:
+                excl.append(s)
+        for tbl in (r"static const knob_t KN\[NPG\]\[4\]", r"static const knob_t KN_MIX_TBL", r"static const knob_t KN_LFO_BREAK"):
+            h = r.find(APP, tbl + r"[^=]*=\s*\{")
+            if h:
+                excl.append((h.m.start(), match_brace(src, h.m.end() - 1)))
+
+        def outside(pos):
+            return not any(a <= pos <= b for a, b in excl)
+        m = re.match(r"^(stab|sfx)\.p\.(\w+)$", v)
+        if m:   # a sound field: read by its engine
+            rel = STAB if m.group(1) == "stab" else JFX
+            h = self.find(rel, rf"p->{m.group(2)}\b")
+            return bool(h), h.ref if h else None
+        m = re.match(r"^sfx_comp\.(\w+)$", v)
+        if m:
+            h = self.find(JFX, rf"c->{m.group(1)}\b")
+            return bool(h), h.ref if h else None
+        m = re.match(r"^glfo\.(\w+)", v)
+        if m:
+            fld = m.group(1)
+            for rel, pat in ((APP, rf"glfo\.{fld}\b"), (BASS, rf"p->{fld}\b")):
+                for h in r.findall(rel, pat):
+                    if rel != APP or (outside(h.m.start()) and not self.in_fn(h, ("lfo_preset", "lfo_start"))):
+                        return True, h.ref
+            return False, None
+        m = re.match(r"^part\[(P_\w+)\]\.(db|send)", v)
+        if m:
+            p, fld = m.group(1), m.group(2)
+            alias = {"P_BREAK": "BRK", "P_BRK2": "BRK2", "P_BASS": "BAS"}.get(p)
+            pats = [rf"part\[{p}\]\.{fld}"] + ([rf"\b{alias}->{fld}"] if alias else [])
+            if fld == "send":
+                pats.append(r"part\[pp\]\.send\[k\]")
+            for pat in pats:
+                for h in r.findall(APP, pat, self.render):
+                    return True, h.ref
+            return False, None
+        base = re.match(r"^(\w+)", v).group(1)
+        for h in r.findall(APP, rf"\b{re.escape(base)}\b"):
+            if not outside(h.m.start()):
+                continue
+            line = src[src.rfind("\n", 0, h.m.start()) + 1: src.find("\n", h.m.start())]
+            if re.match(r"^static\b", line.strip()) and re.search(rf"\b{re.escape(base)}\b\s*(=|;|\[|,)", line) \
+                    and "(" not in line.split(base)[0]:
+                continue   # its declaration
+            if re.search(rf"\b{re.escape(base)}\s*=[^=]", src[h.m.start():h.m.start() + len(base) + 3]):
+                continue   # a write, not a read
+            return True, h.ref
+        return False, None
+
+    def in_fn(self, h: Hit, names) -> bool:
+        for n in names:
+            s = self.r.func(h.rel, n)
+            if s and s[0] <= h.m.start() <= s[1]:
+                return True
+        return False
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_breaks(self, d):
+        r, R = self.r, self.render
+        b1 = r.func(BRK, "brk_render_b1")
+        b2 = r.func(BRK, "brk_render_b2")
+        s9 = r.func(BRK, "brk_s9_set")
+        info = {}
+        h = self.probe("s9_dac", "S950 voice: 12-bit DAC (low 4 bits dropped), area-averaged hold", BRK, r"ulaw\[bget\(b, i\)\] & ~15")
+        info["s9_bits"] = 16 - 4 if h else None
+        h = self.probe("s9_lp", "S950 voice: 2-pole Butterworth low-pass tracking the playback rate", BRK,
+                       r"fm_clampf\(([\d.]+)f \* rate_hz,\s*([\d.]+)f,\s*([\d.]+)f\)", s9)
+        info["s9_fc"] = f"{h.g(1)} x rate ({h.g(2)}..{h.g(3)} Hz)" if h else None
+        info["s9_ref"] = h.ref if h else None
+        bq = r.find(BRK, r"n = 1\.0f / \(1\.0f \+ 1\.41421356f \* k \+ k2\)", s9)
+        info["s9_order"] = "2-pole Butterworth (Q 0.707)" if bq else "low-pass"
+        cub = r.find(BRK, r"c3 = 0\.5f \* \(y3 - y0\) \+ 1\.5f \* \(y1 - y2\)")
+        info["clean"] = "4-point Catmull-Rom cubic" if cub else "interpolated"
+        n_cub1 = len(r.findall(BRK, r"sample_at_fast\(", b1))
+        n_lin2 = len(r.findall(BRK, r"sample_lin_fast\(", b2))
+        n_cub2 = len(r.findall(BRK, r"sample_at_fast\(", b2))
+        info["b2_interp"] = "linear (2-point)" if n_lin2 and not n_cub2 else ("cubic" if n_cub2 else "?")
+        info["b2_interp_ref"] = (r.find(BRK, r"sample_lin_fast\(", b2).ref if n_lin2 else None)
+        info["b1_clean_ref"] = r.find(BRK, r"sample_at_fast\(", b1).ref if n_cub1 else None
+        info["b2_has_s9"] = bool(r.find(BRK, r"s9", b2))
+        info["b2_has_lane"] = bool(r.find(BRK, r"bp_st|b1_ratio", b2))
+        info["b1_lane"] = bool(r.find(BRK, r"b1_ratio\(c, bi, kk\)", b1))
+        info["b1_tail"] = bool(r.find(BRK, r"if \(c->bp_tail\)", b1))
+        h = self.find(APP, r"static volatile int8_t bp_st\[(\d+)\]\[(\d+)\]")
+        info["lane_dims"] = f"{h.g(1)} bars x {h.g(2)} steps" if h else "?"
+        info["lane_ref"] = h.ref if h else None
+        h = self.find(APP, r"static uint32_t kslice\(uint32_t k\)")
+        kv = self.find("app/break_vars.h", r"KORDER\[(\d+)\]\[(\d+)\]\[(\d+)\]")
+        info["vars"] = f"{kv.g(2)} variations x {kv.g(3)} slices per break" if kv else "?"
+        info["vars_ref"] = kv.ref if kv else None
+        # the strips' order in the render
+        stages1 = [
+            ("reader + level/mute/rest gain", r"brk_render_b1\(&c1,"),
+            ("HPF (k1flt, 2-pole)", r"brk_svf_hp\(&k1flt, rb_brk"),
+            ("LFO low-pass (kflt)", r"brk_svf_lp\(&kflt, rb_brk"),
+            ("send tap (mono)", r"rb_brk\[j\] \* sb_k"),
+            ("constant-power PAN", r"rb_brk\[j\] \* b1_pl"),
+        ]
+        stages2 = [
+            ("reader + level/mute/rest gain", r"brk_render_b2\(&c2,"),
+            ("HPF (k2flt, 2-pole)", r"brk_svf_hp\(&k2flt, rb_brk2"),
+            ("LFO low-pass (kflt2)", r"brk_svf_lp\(&kflt2, rb_brk2"),
+            ("send tap (mono)", r"rb_brk2\[j\] \* sb2_k"),
+            ("constant-power PAN", r"rb_brk2\[j\] \* b2_pl"),
+        ]
+        info["strip1"] = self.chain(APP, stages1, R, "brk1")
+        info["strip2"] = self.chain(APP, stages2, R, "brk2")
+        g1 = self.find(APP, r"b1_g_buf\[jj\] = ([^;]+);", R)
+        g2 = self.find(APP, r"b2_g_buf\[jj\] = ([^;]+);", R)
+        info["gain1"], info["gain2"] = (g1.g() if g1 else "?"), (g2.g() if g2 else "?")
+        hp = self.find(APP, r"if \(b1_hpf > ([\d.]+)f", R)
+        info["hpf_off"] = hp.g() if hp else "?"
+        pan = self.find(APP, r"float b1_pl = fm_sin_turns\(0\.25f - p1a\) \* 1\.41421356f")
+        info["pan_law"] = "sin/cos constant power, +3 dB at the sides (unity centre)" if pan else "?"
+        d["brk"] = info
+        # parity (I4)
+        def has(v):
+            return bool(self.find(APP, rf"\b{v}\b", R) or self.find(APP, rf"\b{v}\b"))
+        b1 = {"hpf": has("b1_hpf"), "tight": has("b1_tight"), "pitch": has("b1_pitch"), "pan": has("b1_pan"),
+              "bars": has("bars_i"), "xfade": has("xf_ms"), "fit": has("fit_slice"), "nudge": has("nudge_ms"),
+              "s9": bool(self.find(APP, r"c1\.s9_on", R)), "lane": info["b1_lane"], "tail": info["b1_tail"]}
+        b2_ = {"hpf": has("l2_hpf"), "tight": has("l2_tight"), "pitch": has("l2_pitch"), "pan": has("l2_pan"),
+               "bars": has("l2_bars_i"), "xfade": has("l2_xf_ms"), "fit": has("l2_fit_slice"), "nudge": has("l2_nudge_ms"),
+               "s9": info["b2_has_s9"], "lane": info["b2_has_lane"], "tail": False}
+        oct1 = d["oct_part"].get("SC_BREAK") == "P_BREAK"
+        oct2 = d["oct_part"].get("SC_LAYER") == "P_BRK2"
+        b1["oct"], b2_["oct"] = oct1, oct2
+        d["b1"], d["b2"] = b1, b2_
+
+    def chain(self, rel, stages, span, pid, end_pos=False):
+        """Stages found in the code, in the order they run (by position)."""
+        out = []
+        for name, pat in stages:
+            h = self.probe(f"{pid}:{name}", f"{pid}: {name}", rel, pat, span)
+            if h:
+                out.append((h.m.end() if end_pos else h.m.start(), name, h.ref))
+            else:
+                out.append((10 ** 9, name + " (NOT FOUND)", None))
+        out.sort()
+        return [{"name": n, "ref": ref} for _, n, ref in out]
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_engines(self, d):
+        r = self.r
+        bs = r.func(BASS, "bass_sub")
+        d["bass_chain"] = self.chain(BASS, [
+            ("oscillators (sine / saw / square / fat stack / FM)", r"switch \(p->osc\)"),
+            ("high-pass", r"hs1 = fm_flush\(hg \* hp \+ bp\)"),
+            ("filter LP/BP (cut + env + own LFO, x global LFO)", r"fs1 = fm_flush\(fg \* hp \+ bp\)"),
+            ("asymmetric drive", r"bass_tanhf\(dk \* x \+ dbias\)"),
+            ("DC blocker", r"0\.9993f \* dcy1"),
+            ("stereo side (> 140 Hz, FAT / FM only)", r"if \(do_fat_s\) \{\s*const float k140"),
+            ("clean sine sub (mono)", r"x \+= sub \* fm_sin_turns\(sph\)"),
+            ("amp envelope x level", r"env_g = env_tick\(&v->amp\) \* gain"),
+        ], bs, "bass")
+        h = self.find(BASS, r"cut = \(p->cut \+ fe \* p->eamt \+ bass_lfo\(v\)\) \* v->xmul", bs)
+        d["bass_cut_ref"] = h.ref if h else None
+        d["bass_stereo"] = {"fat": bool(self.find(BASS, r"do_fat_s = \(out_r != 0 && \(p->osc == BASS_FATSAW", bs)),
+                            "fm": bool(self.find(BASS, r"do_fm_s = \(out_r != 0 && \(p->osc == BASS_FMSINE", bs))}
+        snd = self.find("app/bass_data.h", r"BASS_SOUND_NAME\[BASS_SOUNDS\] = \{([^}]*)\}")
+        d["bass_sounds"] = str_list(snd.g()) if snd else []
+        ln = self.find("app/bass_data.h", r"BASS_LINE_NAME\[BASS_LINES\] = \{([^}]*)\}")
+        d["bass_lines"] = str_list(ln.g()) if ln else []
+        st = r.func(STAB, "stab_block_stereo")
+        d["pads_chain"] = self.chain(STAB, [
+            ("2 osc per note (low + sub, high hard-synced), per-note pan", r"st_note(_sync)?\(t, xl, xr"),
+            ("per-chord stereo low-pass + env + LFO", r"cut = p->cut \* fm_exp2f\(p->env"),
+            ("peak-linked limiter", r"g1 = v->lim > ST_LIM"),
+            ("noise-moved notch", r"mix_l\[j\] = lp \+ hp"),
+            ("~325 Hz high-pass", r"stab_hpf\(&v->dc, yl\)"),
+            ("drive", r"stab_tanhf\(dk \* stab_hpf\(&v->dc, yl\)\) \* dnorm"),
+            ("stereo ensemble (cross-fed)", r"yl = \(0\.82f \* yl \+ 0\.24f \* wr\)"),
+            ("air shelf", r"v->air_l = fm_flush"),
+            ("2x linear upsample to 44.1 kHz", r"out_l\[o \+ 2u \* j\] = 0\.5f \* \(v->hl \+ yl\)"),
+        ], st, "pads", end_pos=True)
+        h = self.find(APP, r"static const char \*const STAB_SOUND_NAME\[STAB_SOUNDS\] = \{([^}]*)\}") or \
+            self.find("app/stab_data.h", r"STAB_SOUND_NAME\[STAB_SOUNDS\] = \{([^}]*)\}")
+        d["pad_sounds"] = str_list(h.g()) if h else []
+        d["stab_slots"] = self.cf.define("STAB_SLOTS")
+        d["stab_maxn"] = self.cf.define("STAB_MAXN")
+        jb = r.func(JFX, "jfx_block")
+        d["sfx_chain"] = self.chain(JFX, [
+            ("oscillator tri .. saw .. pulse (pitch: sweep + LFO)", r"if \(!has_pulse\)"),
+            ("tape hiss + vinyl crackle", r"y = x \* og \+ \(lp1 - hp1\) \* nz22"),
+            ("low-pass (follows sweep, own env)", r"fs1 = fm_flush\(fg \* hp \+ bp\)"),
+            ("amp envelope x velocity", r"y = lp \* amp \* vel"),
+            ("two-stage tube drive", r"y = jfx_tanhf\(k \* \(y \+ 0\.08f\)\) - kb"),
+            ("tilt EQ", r"tl \+= \(y - tl\) \* 0\.23f"),
+            ("2x linear upsample", r"out\[o \+ 2u \* j\] = 0\.5f \* \(hl \+ y\)"),
+        ], jb, "sfx")
+        h = self.find(JFX, r"pitch = sw \+ p->depth \* v->lsm", jb)
+        d["sfx_lfo_ref"] = h.ref if h else None
+        h = self.find("app/sfx_data.h", r"SFX_NAME\[SFX_N\] = \{([^}]*)\}")
+        d["sfx_names"] = str_list(h.g()) if h else []
+        h = self.find(JFX, r"JFX_VAR_NAME\[JFX_NVARS\] = \{([^}]*)\}")
+        d["sfx_vars"] = str_list(h.g()) if h else []
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_fx_master(self, d):
+        r = self.r
+        h = self.find(LOOM, r"FXT_NAME\[NFXT\] = \{([^}]*)\}")
+        fxt = str_list(h.g()) if h else []
+        h = self.find(LOOM, r"RV_NAME\[NRV\] = \{([^}]*)\}")
+        rv = str_list(h.g()) if h else []
+        d["fxt_names"], d["rv_names"] = fxt, rv
+        picks = fxt[:4] + rv
+        d["fx_picks"] = picks
+        h = self.find(APP, r"fx_pick\[NFXS\] = \{([^}]*)\}")
+        dflt = []
+        if h:
+            for x in h.g().split(","):
+                v = self.cf.eval(x)
+                dflt.append(picks[v] if isinstance(v, int) and v < len(picks) else x.strip())
+        d["fx_default"] = dflt
+        h = self.find(APP, r"MOD_PICK\[\d+\] = \{([^}]*)\}")
+        d["mod_picks"] = [fxt[self.cf.eval(x) or 0] for x in h.g().split(",")] if h else []
+        lag = self.find(LOOM, r"int fx_lags\(const fxslot_t \*f\) \{ return ([^;]+); \}")
+        lt = re.findall(r"FXT_\w+", lag.g()) if lag else []
+        d["lag_types"] = [fxt[self.cf.enum_val[x]] for x in lt if x in self.cf.enum_val and self.cf.enum_val[x] < len(fxt)]
+        d["lag_ref"] = lag.ref if lag else None
+        h = self.find(LOOM, r"FXT_KNOB\[NFXT\]\[4\] = \{(.*?)\};", flags=re.S)
+        kn = str_list(h.g()) if h else []
+        d["fx_knobs"] = {fxt[i]: kn[i * 4:i * 4 + 4] for i in range(len(fxt)) if len(kn) >= i * 4 + 4}
+        h = self.find(LOOM, r"MC_NAME\[NMC\] = \{([^}]*)\}")
+        d["mc_names"] = str_list(h.g()) if h else []
+        # the master's stage order
+        mp = r.func(LOOM, "master_process")
+        d["master_chain"] = self.chain(LOOM, [
+            ("group sum + PUMP (melodic group ducked)", r"pp = mel_only \? gp : gp \* pg"),
+            ("3-band EQ", r"biq_block\(&m->eq\[b\]"),
+            ("color: tape / sampler", r"color_block\(m, mel_l, mel_r, n\)"),
+            ("compressor", r"if \(comp_on && STAGE\(3\)\)"),
+            ("level (drive into limiter)", r"s \*= lev;"),
+            ("look-ahead limiter + soft ceiling", r"out_l\[i\] = soft_ceiling\(d \* gain\)"),
+        ], mp, "master")
+        eq = r.func(LOOM, "eq_coefs")
+        fr = [self.find(LOOM, rf"biq_(?:shelf|peak)\(&m->eq\[{i}\], ([\d.]+)f", eq) for i in range(3)]
+        d["eq_freqs"] = [fmt_num(num(x.g())) for x in fr if x]
+        cc = r.func(LOOM, "comp_coefs")
+        h = self.find(LOOM, r"thr = (-[\d.]+)f - ([\d.]+)f \* x", cc)
+        d["comp_thr"] = f"{fmt_num(num(h.g(1)))} .. {fmt_num(num(h.g(1)) - num(h.g(2)))} dB" if h else "?"
+        h = self.find(LOOM, r"static const float R\[\d\] = \{([^}]*)\}", cc)
+        d["comp_ratios"] = ", ".join(fmt_num(num(x)) for x in h.g().split(",")[1:]) if h else "?"
+        h = self.find(LOOM, r"pump_db = ([\d.]+)f \*", cc)
+        d["pump_depth"] = h.g() if h else "?"
+        h = self.find(LOOM, r"w = env > ([\d.]+)f \? ")
+        d["lim_ceiling"] = h.g() if h else "?"
+        d["lim_la"] = self.cf.define("MST_LA") or self.find(LOOM, r"#define MST_LA (\d+)") and self.find(LOOM, r"#define MST_LA (\d+)").g()
+        h = self.find(LOOM, r"#define MST_LA (\d+)")
+        d["lim_la"] = h.g() if h else "?"
+        h = self.find(LOOM, r"pump_db \* \(0\.5f|m->duck_mel = \(uint8_t\)\(kit != 0\)")
+        d["duck_ref"] = h.ref if h else None
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_cores(self, d):
+        r, R, V = self.r, self.render, self.c1v
+        d["c1_calls"] = []
+        for pat, what in ((r"stab_block_stereo\(", "pads voice"), (r"jfx_block\(", "SFX voice"),
+                          (r"fx_process\(fxslot_at\(FX_SDLY\)", "SFX delay (FX_SDLY)"),
+                          (r"c1_run_lag_fx\(", "lag FX of sub-block 0")):
+            h = self.r.find(APP, pat, V)
+            if h:
+                d["c1_calls"].append({"what": what, "ref": h.ref})
+        h = self.r.find(APP, r"fx_process_lag\(fxslot_at\(k\)", self.c1lag)
+        d["c1_lag_ref"] = h.ref if h else None
+        d["dispatch"] = [{"fn": h.g(1), "ref": h.ref} for h in r.findall(APP, r"plat_cpu2_run\((\w+),", R)]
+        fb = [{"fn": h.g(1), "ref": h.ref} for h in r.findall(APP, r"if \(plat_cpu2_wait\(\) < 0\)\s*(\w+)\(", R)]
+        fb += [{"fn": h.g(1), "ref": h.ref} for h in r.findall(APP, r"if \(!(?:c2_voices|fx_inflight)\)\s*\{?\s*(\w+)\(", R)]
+        d["fallbacks"] = fb
+        h = self.find(APP, r"use_c2 = plat_cpu2_on\(\) && n == APP_BLOCK", R)
+        d["use_c2_ref"] = h.ref if h else None
+        h = self.find(APP, r"c1_fjob\.lag_on\[k\] = \(uint8_t\)\(use_c2 && fx_lags", R)
+        d["lag_on_ref"] = h.ref if h else None
+        toml = self.r.raw(TOML)
+        d["toml"] = {k: (re.search(rf"^{k}\s*=\s*(.+)$", toml, re.M).group(1).strip()
+                         if re.search(rf"^{k}\s*=", toml, re.M) else None) for k in ("cpu2", "cpu2_fallback", "o2", "name")}
+        d["o2_files"] = [m.group(1) for m in re.finditer(r'#include "([^"]+)"', self.r.code("app/dsp_o2.c"))]
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_clock_remote(self, d):
+        r = self.r
+        sts = {"F8": "clock", "FA": "Start", "FC": "Stop", "FB": "Continue"}
+        d["clock_in"] = [f"{k} {v}" for k, v in sts.items() if self.find(MCLK, rf"st == 0x{k}u")]
+        h = self.find(MCLK, r"now - mc_last_t > (\d+)u \* MC_TPU")
+        d["clock_timeout_ms"] = int(h.g()) // 1000 if h else None
+        h = self.find(APP, r"int_bpm = clamp\(b, (\d+), (\d+)\)")
+        d["int_bpm_range"] = f"{h.g(1)}..{h.g(2)}" if h else "?"
+        out = [h.ref for rel in (APP, MCLK) for h in r.findall(rel, r"plat_midi_(?:out|send|tx)\w*\(")]
+        d["clock_out"] = out
+        # SysEx
+        sx = r.func(APP, "app_sysex")
+        cmds = []
+        for h in r.findall(APP, r"p\[2\] == 0x([0-9A-Fa-f]{2})(?: && n > (\d+)u)?\)\s*\{?\s*([^;]+);", sx):
+            cmds.append({"code": "0x" + h.g(1).upper(), "min": h.g(2), "act": re.sub(r"\s+", " ", h.g(3).strip()), "ref": h.ref})
+        d["sysex"] = cmds
+        ra = r.func(APP, "remote_apply")
+        sub = []
+        for h in r.findall(APP, r"w == (\d)u(?: && ([^)]*))?\)\s*\{?\s*([^;]+);", ra):
+            if h.g(3).strip().startswith("if ("):
+                continue
+            sub.append({"w": h.g(1), "guard": h.g(2) or "", "act": re.sub(r"\s+", " ", h.g(3).strip()), "ref": h.ref})
+        for h in r.findall(APP, r"if \(a == (\d)u(?: && [^)]*)?\) ([^;]+);", ra):
+            sub.append({"w": "4", "guard": f"a == {h.g(1)}", "act": h.g(2).strip(), "ref": h.ref})
+        d["sysex55"] = sub
+        h = self.find(APP, r"lfo_to = \(uint8_t\)clamp\(\(int32_t\)v, 0, (\d)\)", ra)
+        d["sysex_lfo_max"] = int(h.g()) if h else None
+        ks = r.func(APP, "knob_set")
+        d["sysex51"] = [{"k": h.g(1), "var": h.g(2), "ref": h.ref} for h in r.findall(APP, r"k == (\d)u\) (\w+) =", ks)]
+        # the USB bank upload and the browser's
+        uc = r.func(APP, "app_usb_cmd")
+        h = self.find(APP, r"#define BRKB_CMD\s+0x([0-9A-Fa-f]+)u")
+        d["usb_cmd"] = "0x" + h.g().upper() if h else "?"
+        steps = []
+        for pat, what in ((r"if \(mc_running\(\)\)", "stops the internal clock (refuses while a DAW plays)"),
+                          (r"brkb_hdr_valid\(&hdr\)", "header checked (magic, 16 slots, CRC)"),
+                          (r"brkb = 0;", "old bank dropped first"),
+                          (r"plat_data_erase\(sec\)", "flash erased + written in 4 KB sectors"),
+                          (r"~data_crc != hdr\.data_crc", "data CRC + file CRC checked"),
+                          (r"plat_data_write\(BRKB_HDR_SEC", "header written last (atomic commit)"),
+                          (r"choose\(\(uint32_t\)cur\)", "playing breaks decoded again from the new bank")):
+            hh = r.find(APP, pat, uc)
+            steps.append({"what": what, "ref": hh.ref if hh else None})
+        d["usb_steps"] = steps
+        regions = []
+        for m in re.finditer(r"Data ([A-C]):\s*(0x[0-9A-Fa-f]+)\.\.(0x[0-9A-Fa-f]+)", r.raw(APP)):
+            regions.append(f"{m.group(1)} {m.group(2)}..{m.group(3)}")
+        d["bank_regions"] = regions
+        h = self.find(APP, r"#define BRKB_HDR_SEC\s+(0x[0-9A-Fa-f]+)u")
+        d["bank_hdr"] = h.g() if h else "?"
+        d["bank_max"] = self.cf.eval("BRKB_MAX_DATA") if "BRKB_MAX_DATA" in self.cf.defines else None
+        h = r.func(WEB, "web_bank_load") if r.has(WEB) else None
+        d["web_ref"] = f"{WEB}:{r.line(WEB, h[0])}" if h else None
+
+    # ------------------------------------------------------------------------------------------------------
+    def parse_presets(self, d):
+        r = self.r
+        pg = [x for x in self.cf.members("PG_BPM")]
+        pt = r.func(APP, "pre_take")
+        pp = r.func(APP, "pre_put")
+        rows = []
+        for f in pg:
+            w = r.find(APP, rf"\b{f}\b", pt)
+            rd = r.find(APP, rf"f == {f}\b", pp)
+            rows.append({"field": f, "saved": w.ref if w else None, "loaded": rd.ref if rd else None})
+        d["preset_fields"] = rows
+        d["preset_blocks"] = [x for x in self.cf.members("PB_GLOBAL")]
+        h = self.find(APP, r"#define NSLOT (\d+)")
+        d["nslot"] = int(h.g()) if h else None
+        h = self.find(APP, r"SLOTQ_S\[3\] = \{([^}]*)\}")
+        d["slot_q"] = str_list(h.g()) if h else []
+        h = self.find(APP, r"now - t_stop < (\d+)u")
+        d["autosave_ms"] = int(h.g()) if h else None
+        # UI-writable state the presets do not keep
+        gl = set(m.group(1) for m in re.finditer(r"^static (?:volatile )?(?:const )?[\w ]+?\b(\w+)\s*(?:\[[^\]]*\])*\s*(?:=|;|,)",
+                                                    r.code(APP), re.MULTILINE))
+        miss = {}
+        for fn in ("preset_turn", "oct_move", "kn_custom_turn", "remote_apply", "row_process", "input"):
+            s = r.func(APP, fn)
+            if not s:
+                continue
+            for h in r.findall(APP, r"\b([a-z_]\w*)(\[[^\]]*\])?(\.\w+)?\s*(?:=|\^=|\|=)(?!=)", s):
+                v = h.g(1)
+                if v not in gl or v in UI_ONLY or v.startswith(("remote_", "row_", "led_", "keys_", "save_")):
+                    continue
+                if "_for_" in v or (h.g(3) and v in ("bass", "stab", "sfx")):
+                    continue   # a render cache, or engine state derived from a setting
+                if not r.find(APP, rf"\b{v}\b", pt):
+                    miss.setdefault(v, h.ref)
+        d["unsaved_state"] = [{"var": k, "ref": v} for k, v in miss.items()]
+        for k in d["knobs"]:
+            v = k.get("target", "")
+            base = re.match(r"^(\w+)", v).group(1) if re.match(r"^\w+", v) else ""
+            if k["kind"] in ("KN_SNDF", "KN_SNDU8"):
+                k["saved"] = bool(r.find(APP, r"rec_struct\(b, PB_BASS", pt))
+            elif base in ("stab", "sfx") and "." in v:
+                k["saved"] = bool(r.find(APP, rf"rec_struct\(b, PB_{'PAD' if base == 'stab' else 'SFX'}", pt))
+            elif base == "glfo":
+                k["saved"] = bool(r.find(APP, r"rec_struct\(b, PB_LFO", pt))
+            elif base == "part":
+                k["saved"] = bool(r.find(APP, r"PP_DB|PP_SEND", pt))
+            elif k["kind"] == "KN_MST":
+                k["saved"] = bool(r.find(APP, r"master_get\(MST, k\)", pt))
+            elif k["kind"] == "KN_FX":
+                k["saved"] = bool(r.find(APP, r"fx_kn\[k\]", pt))
+            elif k["kind"] == "KN_CUSTOM":
+                k["saved"] = None
+            elif base:
+                k["saved"] = bool(r.find(APP, rf"\b{base}\b", pt))
+
+    # ------------------------------------------------------------------------------------------------------
+    def scan_dead_code(self, d):
+        r = self.r
+        src = r.code(APP) + "\n" + (r.code(WEB) if r.has(WEB) else "")
+        dead = []
+        for m in re.finditer(r"^static (?:inline )?[\w \*]+?\b(\w+)\(([^;{)]*)\)\s*\{", r.code(APP), re.MULTILINE):
+            name = m.group(1)
+            if len(re.findall(rf"\b{name}\b", src)) <= 1:
+                dead.append({"fn": name, "ref": f"{APP}:{r.line(APP, m.start())}"})
+        d["dead_fns"] = dead
+        for x in dead:
+            self.finding("warn", f"{x['fn']}() is never called", x["ref"], "A static function with no caller: dead code.",
+                         "dead path")
+        # a branch that can never run: the same `if (cond) return` twice in one chain
+        dup = []
+        for m in re.finditer(r"^static [^\n;]*\(([^;{)]*)\)\s*\{", r.code(APP), re.MULTILINE):
+            o = m.end() - 1
+            body = r.code(APP)[o:match_brace(r.code(APP), o)]
+            seen = {}
+            for c in re.finditer(r"if \(([^()]*(?:\([^()]*\))?[^()]*)\) return\b", body):
+                key = re.sub(r"\s+", " ", c.group(1))
+                if key in seen:
+                    dup.append({"cond": key, "ref": f"{APP}:{r.line(APP, o + c.start())}", "first": seen[key]})
+                else:
+                    seen[key] = f"{APP}:{r.line(APP, o + c.start())}"
+        d["dup_branches"] = dup
+        for x in dup:
+            self.finding("warn", f"Unreachable branch: if ({x['cond']}) return", x["ref"],
+                         f"The same test already returned at {x['first']}, so this line never runs.", "dead path")
+        # bank header fields only ever validated
+        hv = r.func(APP, "brkb_hdr_valid")
+        b = init_body(r, APP, r"typedef struct \{\s*uint32_t magic;") if False else None
+        fields = re.findall(r"uint32_t (\w+);", (r.find(APP, r"typedef struct \{\s*uint32_t magic;([\s\S]*?)\} brkb_hdr_t;") or
+                                                  type("x", (), {"g": lambda s, i=1: ""})()).g())
+        unused = []
+        for f in ["magic"] + fields:
+            uses = [h for h in r.findall(APP, rf"(?:brkb->|hdr\.|h->|tmp\.){f}\b") if not (hv and hv[0] <= h.m.start() <= hv[1])]
+            uses = [h for h in uses if not self.in_fn(h, ("app_usb_cmd", "brkb_hdr_crc"))]
+            if f not in ("hdr_crc", "data_crc", "data_bytes", "count", "version", "magic") and not uses:
+                hh = r.find(APP, rf"h->{f}\b", hv)
+                unused.append({"field": f, "ref": hh.ref if hh else None})
+        d["bank_unused"] = unused
+
+    # ------------------------------------------------------------------------------------------------------
+    def build_graph(self, d) -> dict:
+        r, R, V = self.r, self.render, self.c1v
+        P = self.probe
+        nodes, edges = {}, []
+
+        def node(nid, col, title, lines, color, refs=(), detail="", core=None, kind="audio"):
+            nodes[nid] = {"id": nid, "col": col, "title": title, "lines": [x for x in lines if x], "color": color,
+                          "refs": [x for x in refs if x], "detail": detail, "core": core, "kind": kind}
+
+        def edge(a, b, layer, label="", stereo=None, hit=None, note="", ref=None, pid=None, what=None, color=None):
+            ok = hit is not None if pid is None else hit is not None
+            edges.append({"from": a, "to": b, "layer": layer, "label": label, "stereo": stereo,
+                          "ref": (hit.ref if hit else ref), "found": ok or ref is not None, "note": note, "color": color})
+
+        def pr(pid, what, pat, span=None, rel=APP, flags=0):
+            return P(pid, what, rel, pat, span, flags)
+
+        brk, cf = d["brk"], self.cf
+        C_B1, C_B2, C_BS, C_SFX, C_PAD = "#38bdf8", "#facc15", "#fb923c", "#f472b6", "#c4b5fd"
+        C_FX, C_M, C_CLK, C_LFO, C_UI = "#2dd4bf", "#4ade80", "#cbd5e1", "#e879f9", "#fbbf24"
+
+        # ---- sources
+        node("clock", 0, "MIDI clock + internal clock",
+             [f"In: {', '.join(d['clock_in'])} (24 PPQN)",
+              f"No clock for {d['clock_timeout_ms']} ms: stop" if d["clock_timeout_ms"] else "",
+              f"Internal {d['int_bpm_range']} BPM (GLO K1 CLOCK: INT / SYNC)",
+              "Out: none (sends no clock)" if not d["clock_out"] else f"Out: {len(d['clock_out'])} sends",
+              "Every sample: tick + fraction since bar 1"],
+             C_CLK, [r.func_ref(MCLK, "mc_midi"), r.func_ref(MCLK, "mc_advance")], kind="mod",
+             detail="The shared midiclock follows USB MIDI clock (or runs its own); app_render asks it each sample "
+                    "where in the bar it is, so the breaks cannot drift from the clock.")
+        node("sysex", 0, "SysEx remote (F0 7D 57 ..)",
+             [" ".join(x["code"] for x in d["sysex"]), "0x55: sends, FX picks + knobs, master, LFO",
+              "Answers as text lines (0x10 / 0x11)"],
+             C_UI, [r.func_ref(APP, "app_sysex")], kind="ctl",
+             detail="Commands from tools/breakage_ctl.py and breakage_preset.py (see the Remote tab).")
+        node("usb_bank", 0, f"USB bank upload (cmd {d['usb_cmd']})",
+             ["16-break .brkb file from the Mac", "CRC checked, header written last",
+              "Browser emulator: web_bank_load" if d["web_ref"] else ""],
+             C_B1, [r.func_ref(APP, "app_usb_cmd"), d["web_ref"]], kind="ctl",
+             detail="tools/breakage_bank.py streams the bank; app_usb_cmd erases and writes flash, then re-decodes.")
+        node("flash_bank", 0, "Flash break bank (BRKB)",
+             [f"16 slots, IMA-ADPCM, header {d['bank_hdr']}", "Regions " + ", ".join(d["bank_regions"]),
+              "No bank: breaks.h built in, else synth kit"],
+             C_B1, [r.func_ref(APP, "brkb_decode_flash"), r.func_ref(APP, "decode")],
+             detail="Kept outside the firmware so uploads survive updates. decode() falls back to compiled-in "
+                    "breaks.h, else a procedural jungle kit.")
+        bk = cf.define("BK_MAX")
+        node("ram_pool", 0, "3 mu-law RAM buffers",
+             [f"{bk} bytes each: Break 1, Break 2, staging", "Main loop decodes the next break ahead",
+              "Swapped at the bar line (glitch-free)"],
+             C_B1, [r.find(APP, r"static const brkbuf_t BBUF\[3\]").ref if r.find(APP, r"static const brkbuf_t BBUF\[3\]") else None,
+                    r.func_ref(APP, "brk_ahead")])
+        node("presets", 0, "Settings + 8 scenes (BRG1)",
+             [f"Saved to flash {d['autosave_ms']} ms after stop" if d["autosave_ms"] else "",
+              f"{d['nslot']} scene slots: SAVE page, loads at " + " / ".join(d["slot_q"]),
+              "HOME held at power-on: factory", "Mac: 0x5A pull, 0x5B/0x5C push"],
+             C_UI, [r.func_ref(APP, "pre_take"), r.func_ref(APP, "pre_put"), r.func_ref(APP, "slot_poll")], kind="ctl")
+        routes = str_list((self.find(APP, r"ROUTE_S\[\d+\] = \{([^}]*)\}") or type("x", (), {"g": lambda s, i=1: ""})()).g())
+        d["lfo_routes"] = routes
+        npre = len(re.findall(r'\{"[^"]+", \{BASS_', (self.find(APP, r"LFO_PRE\[\d+\] = \{([\s\S]*?)\};") or
+                                                     type("x", (), {"g": lambda s, i=1: ""})()).g()))
+        node("glfo", 0, "Global LFO (3-stage threecycle)",
+             [f"ROUTE: {' | '.join(routes)}", "Each stage: RATE, SHAPE, LENGTH (16ths), SPAN",
+              f"DEPTH 0..6 oct (0 = off), {npre} presets (PRESET)", "Clock-locked, k-rate every 16 samples"],
+             C_LFO, [r.find(APP, r"global LFO at 16-sample").ref if r.find(APP, r"global LFO at 16-sample") else None,
+                     r.func_ref(APP, "lfo_preset")], kind="mod", core="CPU0")
+
+        # ---- voices
+        b1 = d["b1"]
+        node("brk1_voice", 1, "Break 1 reader",
+             [f"MODE S950: {brk['s9_bits']}-bit DAC, {brk['s9_order']} at {brk['s9_fc']}" if brk["s9_fc"] else "MODE S950",
+              f"MODE CLEAN: {brk['clean']}",
+              "FIT VARI (varispeed) / SLICE (16 slices)", "BARS 1/2, 1, 2 | NUDGE | XFADE | TIGHT gate",
+              f"PITCH lane {brk['lane_dims']} + bar + whole PITCH" if brk["b1_lane"] else "",
+              "TAIL CUT / RUN (raised slice reads on)" if brk["b1_tail"] else "",
+              brk["vars"]],
+             C_B1, [r.func_ref(BRK, "brk_render_b1"), brk["s9_ref"], brk["lane_ref"]], core="CPU0",
+             detail="shared/brk_dsp.c, compiled at -O2. Plays the break so a bar of clock is one pass of it.")
+        node("brk2_voice", 1, "Break 2 reader",
+             [f"Interpolation: {brk['b2_interp']} only", "No S950, no pitch lane, no TAIL" if not (brk["b2_has_s9"] or brk["b2_has_lane"]) else "",
+              "Own FIT, BARS, NUDGE, XFADE, TIGHT", "Whole PITCH -12..+12 + OCT", "Shares the variations table"],
+             C_B2, [r.func_ref(BRK, "brk_render_b2"), brk["b2_interp_ref"]], core="CPU0")
+        node("bass_voice", 1, "Bass synth + 2-bar sequencer",
+             [" > ".join(x["name"].split(" (")[0] for x in d["bass_chain"]),
+              f"{len(d['bass_lines'])} lines x 12 (orig + 11 var), {len(d['bass_sounds'])} sounds",
+              "Own LFO on cutoff (rate or 3CYCLE)", "OCT -1..+1 (bass.shift)",
+              "Stereo only for FAT and FM oscillators" if d["bass_stereo"]["fat"] and d["bass_stereo"]["fm"] else ""],
+             C_BS, [r.func_ref(BASS, "bass_sub"), d["bass_cut_ref"], r.func_ref(APP, "bass_follow")], core="CPU0")
+        node("pads_voice", 1, "Pads: chord stabs (stab)",
+             [" > ".join(x["name"].split(" (")[0] for x in d["pads_chain"]),
+              f"{d['stab_slots']} chords x {d['stab_maxn']} notes, voices at 22.05 kHz",
+              f"{len(d['pad_sounds'])} sounds (PRESET), own LFO on cutoff",
+              "Chords refitted to the bass line"],
+             C_PAD, [r.func_ref(STAB, "stab_block_stereo"), r.func_ref(APP, "stab_harmonize")], core="CPU1")
+        node("sfx_voice", 1, "SFX synth (jfx)",
+             [" > ".join(x["name"].split(" (")[0] for x in d["sfx_chain"]),
+              "LFO and sweep move the pitch", f"{len(d['sfx_names'])} sounds, vars: {', '.join(d['sfx_vars'][6:])}",
+              "Mono, 22.05 kHz voice"],
+             C_SFX, [r.func_ref(JFX, "jfx_block"), d["sfx_lfo_ref"]], core="CPU1")
+
+        # ---- strips
+        def strip_lines(ch):
+            return [f"{i + 1}. {x['name']}" for i, x in enumerate(ch)]
+        node("brk1_strip", 2, "Break 1 strip", strip_lines(brk["strip1"]) + [f"HPF off at <= {brk['hpf_off']} Hz"],
+             C_B1, [x["ref"] for x in brk["strip1"]][:3], core="CPU0")
+        node("brk2_strip", 2, "Break 2 strip", strip_lines(brk["strip2"]), C_B2, [x["ref"] for x in brk["strip2"]][:3], core="CPU0")
+        bg = self.find(APP, r"float bgain = ([^;]+);", R)
+        node("bass_strip", 2, "Bass strip",
+             ["level x BASS_MIX x MIX_IN", "x rest ramp x mute fade", "stereo L/R out"],
+             C_BS, [bg.ref if bg else None], core="CPU0")
+        pg_ = self.find(APP, r"pg = pon \* mg_pad_buf\[j\] \* pgain", R)
+        node("pads_strip", 2, "Pads strip", ["level x MIX_IN", "x rest ramp x mute fade", "stereo L/R out"],
+             C_PAD, [pg_.ref if pg_ else None], core="CPU0")
+        sc = self.chain(APP, [
+            ("x level (hgain)", r"rb_sfx\[j\] \*= c1_vjob\.hgain"),
+            ("own delay FX_SDLY (stereo)", r"fx_process\(fxslot_at\(FX_SDLY\), rb_sfx"),
+            ("dry + delay x MIX (THROW: 100%)", r"rb_pl\[j\] = \(rb_sfx\[j\] \+ rb_tl\[j\] \* dm\) \* g"),
+            ("REV send tap (post-delay)", r"fx_snd_buf\[cur_idx\]\[FX_REV\]\[o \+ j\] \+="),
+            ("own compressor (stereo, linked)", r"jfx_comp\(&sfx_comp, rb_pl, rb_pr, m\)"),
+            ("x MIX_IN, meter", r"float hl = rb_pl\[j\] \* MIX_IN"),
+        ], (min(V[0], R[0]), max(V[1], R[1])) if V and R else R, "sfxch")
+        node("sfx_chan", 2, "SFX channel", strip_lines(sc) + ["Delay on CPU1 with the voice, CPU0 if not"],
+             C_SFX, [x["ref"] for x in sc][:3], core="CPU0 + CPU1")
+        sm = pr("send_mat", "send matrix sums every part into 3 mono buses", r"dst\[j\] = rb_brk\[j\] \* sb_k", R)
+        cur = pr("send_curve", "sends 0..127 squared, at 1.0x", r"sg\[pp\]\[k\] = a \* a \* \(1\.0f / MIX_IN\)", R)
+        node("send_mat", 2, f"Send matrix {len(d['parts'])} x {len(d['fx'])}",
+             ["0..127 squared (100 = -4 dB), 1.0x", "Breaks: post filters, pre pan (mono)",
+              "Bass, pads: (L+R)/2 | SFX DLY+MOD: pre-delay", "SFX REV: post-delay tap (SFX channel)",
+              "Double-buffered for CPU1"],
+             C_FX, [sm.ref if sm else None, cur.ref if cur else None], core="CPU0")
+
+        # ---- buses, FX
+        node("perc_bus", 3, "Unducked bus (rb_pl / rb_pr)",
+             ["Breaks (panned) + SFX channel", "+ DLY, REV, MOD returns", "Master 'perc' group: PUMP never ducks it"],
+             C_M, [r.find(APP, r"rb_pl\[j\] = hl \+ rb_brk\[j\] \* b1_pl", R).ref if r.find(APP, r"rb_pl\[j\] = hl \+ rb_brk\[j\] \* b1_pl", R) else None])
+        node("mel_bus", 3, "Melodic bus (rb_l / rb_r)",
+             ["Bass L/R + Pads L/R", "Master 'mel' group: ducked by PUMP"],
+             C_BS, [r.find(APP, r"rb_l\[j\] = rb_bass_l\[j\] \+ rb_pad_l\[j\]", R).ref if r.find(APP, r"rb_l\[j\] = rb_bass_l\[j\] \+ rb_pad_l\[j\]", R) else None])
+        fxd = dict(zip(d["fx"], d["fx_default"]))
+        lag = ", ".join(d["lag_types"])
+        node("fx_dly", 3, "FX DLY: delay",
+             [f"Default {fxd.get('FX_DLY', '?')}, tempo-synced", "TIME, REPEATS, TONE, WIDTH",
+              "Runs on CPU1 a block late (lag-corrected)", "CPU0 when single core"],
+             C_FX, [r.find(APP, r"fx_tempo\(fxslot_at\(FX_DLY\)", R).ref if r.find(APP, r"fx_tempo\(fxslot_at\(FX_DLY\)", R) else None, d["c1_lag_ref"]],
+             core="CPU1 / CPU0")
+        node("fx_rev", 3, "FX REV: reverb",
+             [f"Default {fxd.get('FX_REV', '?')}; PRESET picks:", ", ".join(d["rv_names"]),
+              "CPU1 lag-corrected (SPU modes: as pre-delay)"],
+             C_FX, [d["c1_lag_ref"]], core="CPU1 / CPU0")
+        node("fx_mod", 3, "FX MOD: modulation",
+             [f"PRESET: {' / '.join(d['mod_picks'])}", f"Lag types ({lag}) on CPU1;",
+              "phaser, lofi in time on CPU0"],
+             C_FX, [d["lag_ref"]], core="CPU1 / CPU0")
+
+        # ---- master
+        mc = d["master_chain"]
+        mdet = {
+            "group sum + PUMP (melodic group ducked)": ("m_sum", [f"perc x {self.cf.define('MST_HEADROOM') or 0.4} + mel x pump gain",
+                                                                   f"PUMP up to {d['pump_depth']} dB on each beat", "keyed PB_METRO, release 10..1500 ms"]),
+            "3-band EQ": ("m_eq", [f"Low shelf {d['eq_freqs'][0] if d['eq_freqs'] else '?'} Hz, mid {d['eq_freqs'][1] if len(d['eq_freqs']) > 1 else '?'} Hz,",
+                                   f"high shelf {d['eq_freqs'][2] if len(d['eq_freqs']) > 2 else '?'} Hz, +-12 dB"]),
+            "color: tape / sampler": ("m_color", [" / ".join(d["mc_names"]), "PRESET on TONE picks; K4 amount"]),
+            "compressor": ("m_comp", [f"One knob: threshold {d['comp_thr']}", f"ratio {d['comp_ratios']}:1"]),
+            "level (drive into limiter)": ("m_level", ["MASTER K4 LEVEL"]),
+            "look-ahead limiter + soft ceiling": ("m_limit", [f"{d['lim_la']}-sample look-ahead, ceiling {d['lim_ceiling']}",
+                                                              "then soft ceiling"]),
+        }
+        prev = None
+        for i, st in enumerate(mc):
+            base = st["name"].replace(" (NOT FOUND)", "")
+            nid, lines = mdet.get(base, (f"m_{i}", []))
+            node(nid, 4, f"Master {i + 1}: {base.split(' (')[0]}", lines, C_M, [st["ref"]], core="CPU0")
+            if prev:
+                edge(prev, nid, "audio", "", True, ref=st["ref"])
+                if not st["ref"]:
+                    edges[-1]["found"] = False
+            prev = nid
+        out = pr("dac", "output: master volume eased, to DAC + USB audio", r"lr\[2u \* \(o \+ j\)\] = \(int32_t\)\(rb_l\[j\] \* gain_now\)", R)
+        node("out", 4, "Output: DAC + USB audio", ["x MASTER volume (eased)", "44.1 kHz stereo, 256-sample blocks"],
+             C_M, [out.ref if out else None], core="CPU0")
+        if prev:
+            edge(prev, "out", "audio", "L/R", True, out)
+        mt = [x for x in self.cf.members("MT_BRK") if x != "NMT"]
+        node("meters", 4, "Meters + scope", [", ".join(m_[3:] for m_ in mt), "dry / wet history (240 columns)"],
+             C_UI, [r.find(APP, r"mt_pk\[k\] =").ref if r.find(APP, r"mt_pk\[k\] =") else None], kind="ctl")
+        edge("out", "meters", "ctl", "", None, r.find(APP, r"pk\[MT_L\] = fm_maxf", R))
+
+        # ---- audio edges, each with its evidence
+        e = lambda *a, **k: edge(*a, **k)
+        e("usb_bank", "flash_bank", "ctl", "write", None, pr("usb_write", "USB upload writes the bank to flash", r"plat_data_write\(phys, chunk \+ sub, step\)"))
+        e("flash_bank", "ram_pool", "audio", "decode", None, pr("decode", "bank decoded into the staging buffer", r"decode\(k, &BBUF\[st\]\)"))
+        e("ram_pool", "brk1_voice", "audio", "play_b", None, pr("b1_buf", "Break 1 reads play_b", r"c1\.bb = &BBUF\[play_b\]", R))
+        e("ram_pool", "brk2_voice", "audio", "play_b2", None, pr("b2_buf", "Break 2 reads play_b2", r"c2\.bb = &BBUF\[play_b2\]", R))
+        e("brk1_voice", "brk1_strip", "audio", "mono", False, pr("b1_out", "Break 1 renders mono into rb_brk", r"brk_render_b1\(&c1,[^;]*rb_brk \+ k0", R))
+        e("brk2_voice", "brk2_strip", "audio", "mono", False, pr("b2_out", "Break 2 renders mono into rb_brk2", r"brk_render_b2\(&c2,[^;]*rb_brk2 \+ k0", R))
+        e("bass_voice", "bass_strip", "audio", "L/R", True, pr("bass_out", "bass renders stereo", r"bass_block_stereo\(&bass, rb_bass_l", R))
+        e("pads_voice", "pads_strip", "audio", "L/R", True, pr("pads_out", "pads render stereo (CPU1)", r"stab_block_stereo\(&stab, rb_pad_l(?: \+ \w+)?, rb_pad_r", V))
+        e("sfx_voice", "sfx_chan", "audio", "mono", False, pr("sfx_out", "SFX renders mono (CPU1)", r"jfx_block\(&sfx, rb_sfx", V))
+        e("brk1_strip", "perc_bus", "audio", "pan L/R", True, pr("b1_pan", "Break 1 panned into the unducked bus", r"rb_pl\[j\] = hl \+ rb_brk\[j\] \* b1_pl", R))
+        e("brk2_strip", "perc_bus", "audio", "pan L/R", True, pr("b2_pan", "Break 2 panned into the unducked bus", r"rb_brk2\[j\] \* b2_pl", R))
+        e("sfx_chan", "perc_bus", "audio", "L/R", True, pr("sfx_bus", "SFX channel joins the unducked bus", r"rb_pl\[j\] = hl \+", R))
+        e("bass_strip", "mel_bus", "audio", "L/R", True, pr("mel_b", "bass into the melodic bus", r"rb_l\[j\] = rb_bass_l\[j\] \+ rb_pad_l\[j\]", R))
+        e("pads_strip", "mel_bus", "audio", "L/R", True, pr("mel_p", "pads into the melodic bus", r"rb_r\[j\] = rb_bass_r\[j\] \+ rb_pad_r\[j\]", R))
+        # the send matrix: its terms parsed
+        terms = []
+        dst = self.find(APP, r"dst\[j\] = ([^;]+);", R)
+        if dst:
+            for m in re.finditer(r"\(?(rb_\w+)\[j\](?: \+ (rb_\w+)\[j\])?\)? \* (\w+)", dst.g()):
+                terms.append((m.group(1), m.group(3)))
+        coef = {}
+        cdecl = self.find(APP, r"const float sb_k = ([^;]+);", R)
+        for h in r.findall(APP, r"(?:const float )?(\w+_k) = ([^;,]+(?:\([^)]*\)[^;,]*)?)[;,]", R):
+            coef.setdefault(h.g(1), h.g(2))
+        buf_node = {"rb_brk": "brk1_strip", "rb_brk2": "brk2_strip", "rb_bass_l": "bass_strip", "rb_sfx": "sfx_voice",
+                    "rb_pad_l": "pads_strip"}
+        d["send_terms"] = []
+        for buf, c in terms:
+            ex = coef.get(c, "")
+            pm = re.search(r"sg\[(P_\w+)\]", ex)
+            part = pm.group(1) if pm else "?"
+            excl = "k == FX_REV" in ex
+            d["send_terms"].append({"buf": buf, "coef": c, "part": part, "expr": ex, "no_rev": excl})
+            lab = "DLY, MOD" if excl else ("(L+R)/2" if "0.5f" in ex else "mono")
+            e(buf_node.get(buf, buf), "send_mat", "audio", lab, False, dst)
+        rv = pr("sfx_rev_tap", "SFX reverb send taps post-delay", r"fx_snd_buf\[cur_idx\]\[FX_REV\]\[o \+ j\] \+= \(rb_pl\[j\] \+ rb_pr\[j\]\) \* vm", R)
+        e("sfx_chan", "fx_rev", "audio", "REV (L+R)", False, rv)
+        for fx in d["fx"]:
+            e("send_mat", FX_NODE[fx], "audio", fx[3:], False, pr(f"bus_{fx}", f"{fx} send bus", r"float \*dst = fx_snd_buf\[cur_idx\]\[k\] \+ o", R))
+        ret_l = pr("ret_lag", "lag FX returns join the unducked bus", r"float rl = fx_ret_l\[k\]\[o \+ j\] \* MIX_IN", R)
+        ret_t = pr("ret_time", "in-time FX returns join the unducked bus", r"fx_process\(fxslot_at\(k\), fx_snd_buf\[cur_idx\]\[k\] \+ o", R)
+        for fx in d["fx"]:
+            e(FX_NODE[fx], "perc_bus", "audio", "return", True, ret_l or ret_t)
+        mpc = pr("master_call", "master_process(perc = rb_pl/pr, mel = rb_l/r)", r"master_process\(MST, rb_pl, rb_pr, rb_l, rb_r,", R)
+        first = nodes.get("m_sum") and "m_sum" or (mc and mdet.get(mc[0]["name"], ("m_0",))[0])
+        e("perc_bus", first, "audio", "perc", True, mpc)
+        e("mel_bus", first, "audio", "mel", True, mpc)
+
+        # ---- modulation: LFOs and cross-part links
+        lr = self.find(APP, r"if \(lfo_to == (LTO_\w+) \|\| lfo_to == (LTO_\w+)\)\s*brk_svf_lp\(&kflt, rb_brk", R)
+        lr2 = self.find(APP, r"if \(lfo_to == (LTO_\w+) \|\| lfo_to == (LTO_\w+)\) \{\s*kflt2\.g = kflt\.g[^}]*brk_svf_lp\(&kflt2, rb_brk2", R)
+        lb = self.find(APP, r"bass\.xmul = lfo_to == (LTO_\w+) \? mul", R)
+        lp = self.find(APP, r"stab\.xoct = lfo_to == (LTO_\w+) \?", R)
+        self.probes += [{"id": "lfo_b1", "what": "global LFO low-pass on Break 1", "file": APP, "ref": lr.ref if lr else None},
+                        {"id": "lfo_b2", "what": "global LFO low-pass on Break 2", "file": APP, "ref": lr2.ref if lr2 else None},
+                        {"id": "lfo_bass", "what": "global LFO multiplies the bass cutoff", "file": APP, "ref": lb.ref if lb else None},
+                        {"id": "lfo_pads", "what": "global LFO moves the pads' cutoff (octaves)", "file": APP, "ref": lp.ref if lp else None}]
+        lto = [x for x in cf.members("LTO_BASS")]
+
+        def rname(x):
+            return routes[lto.index(x)] if x in lto and lto.index(x) < len(routes) else x
+        d["lfo_wiring"] = {}
+        if lb:
+            e("glfo", "bass_voice", "mod", f"x cutoff ({rname(lb.g())})", None, lb)
+            d["lfo_wiring"][lb.g()] = ["bass cutoff"]
+        if lp:
+            e("glfo", "pads_voice", "mod", f"x cutoff ({rname(lp.g())})", None, lp)
+            d["lfo_wiring"][lp.g()] = ["pads cutoff"]
+        if lr:
+            e("glfo", "brk1_strip", "mod", f"LP ({rname(lr.g(1))}, {rname(lr.g(2))})", None, lr)
+            for x in (lr.g(1), lr.g(2)):
+                d["lfo_wiring"].setdefault(x, []).append("Break 1 LP")
+        if lr2:
+            e("glfo", "brk2_strip", "mod", f"LP ({rname(lr2.g(1))}, {rname(lr2.g(2))})", None, lr2)
+            for x in (lr2.g(1), lr2.g(2)):
+                d["lfo_wiring"].setdefault(x, []).append("Break 2 LP")
+        hz = pr("harmony", "pads refit their chords to the bass line playing", r"stab_harmonize\(stab_ev, ne, &BASS_PAT\[BASS_OFF\[bl\]\[bv\]\]")
+        bo = self.find(APP, r"c1_vjob\.bass_on = \(uint8_t\)\(([^;]+)\);", R)
+        d["harmony_gate"] = bo.g() if bo else None
+        e("bass_voice", "pads_voice", "mod", "harmony", None, hz, note=f"only while {bo.g()}" if bo else "")
+        e("pads_voice", "pads_voice", "mod", "", None, None)  # placeholder removed below
+        edges.pop()
+
+        # ---- clock
+        cl = [
+            ("brk1_voice", "tick", r"brk_render_b1\(&c1, &s9_st, tk_buf"),
+            ("brk2_voice", "tick", r"brk_render_b2\(&c2, tk_buf"),
+            ("bass_voice", "16ths", r"bass_clock\(&bass, btk"),
+            ("pads_voice", "16ths", r"stab_clock\(&stab, pr \|\| psil \? -1 : tk"),
+            ("sfx_voice", "16ths", r"jfx_clock\(&sfx, sr \|\| hsil \? -1 : tk"),
+            ("glfo", "16ths", r"lfo_pos = \(\(float\)ltk \+ f_buf\[0\]\)"),
+            ("ram_pool", "bar line", r"play_b = \(uint8_t\)stage_buf_idx\(\)"),
+            ("fx_dly", "tempo", r"fx_tempo\(fxslot_at\(FX_DLY\)"),
+            ("sfx_chan", "tempo", r"fx_tempo\(fxslot_at\(FX_SDLY\)"),
+        ]
+        for nid, lab, pat in cl:   # (the pads' and the SFX's clocks run in the CPU1 job, at their samples)
+            e("clock", nid, "clock", lab, None, pr(f"clk_{nid}", f"clock drives {nid}", pat,
+                                                   V if nid in ("pads_voice", "sfx_voice") else R))
+        pk = pr("pump_key", "each beat keys the PUMP", r"if \(beat != last_beat\) \{[^}]*master_key\(MST, (\w+), (\d+), (\d+)\)", R)
+        d["pump_key"] = {"src": pk.g(1), "kit": pk.g(3)} if pk else None
+        pby = self.find(APP, r"master_set\(MST, MS_PUMP_BY, (\w+)\)")
+        d["pump_by"] = pby.g() if pby else None
+        e("clock", first, "clock", "beat: PUMP", None, pk)
+        e("clock", "presets", "clock", "bar: scene", None, pr("clk_slot", "scenes load at a bar line", r"if \(tk >= slot_bar \* 96\)"))
+
+        # ---- SysEx targets
+        sx_t = {"0x50": "ram_pool", "0x57": "ram_pool", "0x56": "sfx_voice", "0x51": "brk1_voice", "0x52": "clock",
+                "0x53": "clock", "0x54": "clock", "0x5A": "presets", "0x5B": "presets", "0x5C": "presets"}
+        seen = set()
+        for c in d["sysex"]:
+            t = sx_t.get(c["code"])
+            if t and t not in seen:
+                seen.add(t)
+                e("sysex", t, "ctl", "", None, None, ref=c["ref"])
+        for s in d["sysex55"]:
+            t = {"0": "send_mat", "1": "fx_rev", "2": "fx_dly", "3": first, "4": "glfo"}.get(s["w"])
+            if t and (t, "55") not in seen:
+                seen.add((t, "55"))
+                e("sysex", t, "ctl", f"0x55 w={s['w']}", None, None, ref=s["ref"])
+
+        # ---- the panel: one node per section, wired to what its knobs and keys set
+        secs = d["sections"]
+        order = ["SC_MAIN"] + [s for s in d["sel_ring"] if s != "SC_MAIN"] + [s for s in secs if s not in d["sel_ring"]]
+        for sc in order:
+            s = secs.get(sc)
+            if not s:
+                continue
+            pages = s["pages"]
+            titles = [d["page_title"].get(p, p) for p in pages]
+            btn = s["button"][2:] if s["button"].startswith("B_") else ""
+            kn_lines = []
+            for p in pages:
+                ks = [k["name"] or "-" for k in d["kn"].get(p, [])]
+                ks = [x for x in ks if x]
+                if p in d["kn"] and d["kn"][p] and d["kn"][p][0]["kind"] == "KN_MIX":
+                    ks = [f"{['LVL', 'DLY', 'REV', 'MOD'][int(cf.eval(d['kn'][p][0]['arg']) or 0) // 4]} x4 strips"]
+                if ks:
+                    kn_lines.append(f"{d['page_title'].get(p, p)}: {' '.join(ks)}")
+            part = d["key_part"].get(sc, d.get("key_default") if sc not in ("SC_MIX", "SC_FX", "SC_LFO", "SC_GLO", "SC_SLOTS", "SC_MAIN") else None)
+            keys = ""
+            if sc == "SC_MIX":
+                keys = f"Keys: white 1..{len(d['parts'])} mute strips"
+            elif sc == "SC_SLOTS":
+                keys = f"Keys: white 1..{d['nslot']} load / SAVE+key store"
+            elif part:
+                keys = f"Keys: {PART_LABEL.get(part, part)} patterns + variations"
+            node(f"ui_{sc}", 5, ("HOME" if sc == "SC_MAIN" else titles[0]) + (f"  [{btn}]" if btn else ""),
+                 [keys] + kn_lines[:5] + ([f"+{len(kn_lines) - 5} pages"] if len(kn_lines) > 5 else []),
+                 C_UI, [s.get("line") and f"{APP}:{s['line']}"], kind="ctl")
+            targets = {}
+            for k in d["knobs"]:
+                if k["page"] in pages and k["node"]:
+                    targets.setdefault(k["node"], []).append(k["name"])
+            if part:
+                targets.setdefault(PART_VOICE.get(part), []).append("keys")
+            if sc == "SC_MIX":
+                for p in d["parts"]:
+                    targets.setdefault(PART_STRIP.get(p), []).append("mute")
+            if sc == "SC_SLOTS":
+                targets.setdefault("presets", []).append("keys")
+            for t, why in targets.items():
+                if t and t in nodes or t in ("m_sum", "m_eq", "m_color", "m_comp", "m_level", "m_limit"):
+                    e(f"ui_{sc}", t, "ctl", "", None, None, ref=d["kn_ref"], note=", ".join(dict.fromkeys(why)))
+        return {"nodes": nodes, "edges": edges}
+
+    # ------------------------------------------------------------------------------------------------------
+    def invariants(self, d, g) -> list[dict]:
+        inv = []
+
+        def add(iid, ok, sev_bad, title, desc, nodes, refs=(), fix=""):
+            inv.append({"id": iid, "sev": "ok" if ok else sev_bad, "title": title, "desc": desc, "nodes": nodes,
+                        "refs": [x for x in refs if x], "fix": "" if ok else fix})
+        parts, fxs = d["parts"], d["fx"]
+        # I1 every part x FX send has a knob in MIX (with the window)
+        need = {(p, f) for p in parts for f in fxs}
+        have = set()
+        for k in d["knobs"]:
+            m = re.match(r"^part\[(P_\w+)\]\.send\[(FX_\w+)\]$", k.get("target", ""))
+            if m and k["page"].startswith("PG_MIX"):
+                have.add((m.group(1), m.group(2)))
+        miss = sorted(need - have)
+        add("I1", not miss, "err", f"Every send has a MIX knob ({len(have)}/{len(need)})",
+            "Each part x FX send the render sums has a knob on MIX DELAY / REVERB / MOD (SELECT shifts the 4-knob window)."
+            if not miss else "Sends with no knob anywhere: " + ", ".join(f"{p}->{f}" for p, f in miss),
+            ["send_mat", "ui_SC_MIX"], [d["kn_ref"], d.get("mix_win_ref")], "Add the missing strips to KN_MIX_TBL / MIX_ORD.")
+        # I2 SFX reverb: one wire
+        t = [x for x in d.get("send_terms", []) if x["part"] == "P_HITS"]
+        no_pre_rev = bool(t) and all(x["no_rev"] for x in t)
+        tap = any(p["id"] == "sfx_rev_tap" and p["ref"] for p in self.probes)
+        vm = self.find(APP, r"float vm = \(float\)part\[P_HITS\]\.send\[FX_REV\]")
+        split = bool(self.find(APP, r"\bsfx_vmix\b"))
+        ok = no_pre_rev and tap and bool(vm) and not split
+        add("I2", ok, "err", "SFX reverb send is one wire, post-delay",
+            "part[P_HITS].send[FX_REV] drives the post-SFX-delay tap alone; the pre-delay matrix skips P_HITS for FX_REV."
+            if ok else "The SFX reverb has a second (or no) wire: check sh_k, the post-delay tap and sfx_vmix.",
+            ["sfx_chan", "send_mat", "fx_rev"], [vm.ref if vm else None])
+        # I3 MIX strips, mutes, meters
+        mt = set(self.cf.members("MT_BRK"))
+        R = self.render
+        meters_ok = all(PART_METER.get(p) in mt and self.r.find(APP, rf"pk\[{PART_METER.get(p)}\] = fm_maxf", R) for p in parts)
+        mix_ok = (len(d["mix_ord"]) == len(parts)) and (4 + d.get("mix_win_max", 0) >= len(parts) or (d["nmix"] or 0) >= len(parts))
+        mute_ok = bool(d["mix_mute_ref"])
+        nodes_ok = all(PART_VOICE.get(p) in g["nodes"] and PART_STRIP.get(p) in g["nodes"] for p in parts)
+        ok = meters_ok and mix_ok and mute_ok and nodes_ok
+        add("I3", ok, "err", f"MIX shows, meters and mutes all {len(parts)} parts",
+            f"MIX_ORD lists {len(d['mix_ord'])} strips, the 4 knobs reach all via SELECT, white keys 1..{len(parts)} mute "
+            f"MIX_ORD 1:1, every part has a peak meter and a graph node." if ok else
+            f"meters {meters_ok}, MIX window {mix_ok}, mutes {mute_ok}, graph nodes {nodes_ok}.",
+            ["ui_SC_MIX", "meters"], [d["mix_mute_ref"]])
+        # I4 break parity
+        k1a = [k["name"] for k in d["kn"].get("PG_BREAKV", [])]
+        k2a = [k["name"] for k in d["kn"].get("PG_LAYERV", [])]
+        k1b = [k["name"] for k in d["kn"].get("PG_BREAK", [])]
+        k2b = [k["name"] for k in d["kn"].get("PG_LAYER1", [])]
+        core = ("hpf", "tight", "pitch", "pan", "bars", "xfade", "fit", "nudge")
+        sym = all(d["b1"][k] and d["b2"][k] for k in core) and k1a == k2a and k1b == k2b and len(k1a) == 4
+        d["brk_symmetric"] = sym
+        add("I4", sym, "warn", "Break 1 and Break 2 share both edit pages",
+            f"Page 1 {'/'.join(k1a)} and page 2 {'/'.join(k1b)} on both, each with its own variables. "
+            f"Break 1 adds PITCH lane, S950 and TAIL; Break 2 reads {d['brk']['b2_interp']}." if sym else
+            f"Break 1 {k1a} {k1b} vs Break 2 {k2a} {k2b}.", ["brk1_voice", "brk2_voice", "ui_SC_BREAK", "ui_SC_LAYER"])
+        # I5 pan
+        pan = all(p["ref"] for p in self.probes if p["id"] in ("b1_pan", "b2_pan"))
+        add("I5", pan, "warn", "Both breaks pan constant-power into the stereo bus",
+            d["brk"]["pan_law"] if pan else "A break sums mono into rb_pl/rb_pr.", ["brk1_strip", "brk2_strip", "perc_bus"])
+        # I6 LFO routes all wired
+        routes = d.get("lfo_routes", [])
+        lto = self.cf.members("LTO_BASS")
+        wired = d.get("lfo_wiring", {})
+        unw = [x for x in lto if x not in wired]
+        add("I6", len(routes) == len(lto) and not unw, "warn", f"Global LFO: {len(routes)} routes, each wired",
+            "; ".join(f"{routes[i] if i < len(routes) else x} -> {', '.join(wired.get(x, ['nothing']))}" for i, x in enumerate(lto)),
+            ["glfo", "bass_voice", "brk1_strip", "brk2_strip"], fix="Route " + ", ".join(unw) + " to a filter.")
+        # I7 HOME
+        hk = [k["name"] for k in d["kn"].get("PG_MAIN", []) if k["kind"] != "KN_NONE"]
+        deck = self.find(APP, r"int kp = MIX_ORD\[i\]", self.r.func(APP, "draw_home"))
+        add("I7", len(hk) >= 4 and bool(deck), "warn", f"HOME binds 4 knobs ({' / '.join(hk)}) + 5-part deck",
+            "HOME knobs and its part deck (in MIX order, Break 2 included)." if deck else "HOME deck does not follow MIX_ORD.",
+            ["ui_SC_MAIN"], [deck.ref if deck else None])
+        # I8 FX core split
+        lagt = d["lag_types"]
+        ok = bool(lagt) and bool(d["lag_on_ref"])
+        add("I8", ok, "info" if ok else "warn", "FX core split: lag-safe FX on CPU1, the rest in time on CPU0",
+            f"fx_lags(): {', '.join(lagt)} run a block late on CPU1 and are put back in time; "
+            f"{', '.join(x for x in d['fxt_names'] if x not in lagt)} have no line to hide the lag and run on CPU0.",
+            ["fx_mod", "fx_dly", "fx_rev"], [d["lag_ref"], d["lag_on_ref"]])
+        if ok:
+            inv[-1]["sev"] = "info"
+        # I9 SysEx
+        codes = {c["code"] for c in d["sysex"]}
+        ok = {"0x50", "0x56", "0x57", "0x55"} <= codes and d.get("sysex_lfo_max") == len(lto) - 1
+        add("I9", ok, "warn", "SysEx covers Break 1 (0x50), SFX (0x56), Break 2 (0x57), LFO route (0x55)",
+            f"{len(codes)} commands; 0x55 w=4 a=0 takes routes 0..{d.get('sysex_lfo_max')}." if ok else
+            f"Commands {sorted(codes)}; LFO route max {d.get('sysex_lfo_max')}.", ["sysex"])
+        # I10 every path in the graph found in the code
+        missing = [p for p in self.probes if not p["ref"]]
+        bad_e = [x for x in g["edges"] if not x["found"]]
+        add("I10", not missing and not bad_e, "err", f"Graph evidence: {len(self.probes) - len(missing)}/{len(self.probes)} paths found in code",
+            "Every node and edge drawn was matched in the source." if not missing else
+            "Not found (the graph would be stale): " + "; ".join(p["what"] for p in missing[:8]),
+            [], fix="The code moved: update the probe in gen_signal_graph.py, then check the path is still real.")
+        # I11 every knob reaches a parameter something reads
+        dead = [k for k in d["knobs"] if k["read"] is False]
+        unk = [k for k in d["knobs"] if k["kind"] not in ("KN_NONE",) and not k["node"] and "read-out" not in k["target"]
+               and k["kind"] != "KN_CUSTOM"]
+        add("I11", not dead, "err", f"Every knob sets something the sound reads ({len(d['knobs'])} knob targets)",
+            "Each KN entry's variable, sound field, master pot or FX knob is read by the render, an engine or the main loop."
+            if not dead else "Knobs with no effect: " + "; ".join(f"{d['page_title'].get(k['page'])} K{k['k']} {k['name']} -> {k['target']}" for k in dead),
+            [], [d["kn_ref"]])
+        if unk:
+            inv[-1]["desc"] += " Unmapped to a node: " + ", ".join(f"{k['name']} ({k['target']})" for k in unk)
+        # I12 dual core: every dispatch has a local fallback
+        disp = d["dispatch"]
+        fb = {x["fn"] for x in d["fallbacks"]}
+        nofb = [x for x in disp if x["fn"] not in fb]
+        tf = (d["toml"].get("cpu2_fallback") or "").lower() == "true"
+        add("I12", not nofb and tf and bool(disp), "err", f"CPU1 jobs fall back to CPU0 ({len(disp)} dispatches)",
+            f"plat_cpu2_run({', '.join(sorted({x['fn'] for x in disp}))}); each has a local run when CPU1 declines or retires "
+            f"(fm1.toml cpu2_fallback = {d['toml'].get('cpu2_fallback')})." if not nofb else
+            "No fallback for " + ", ".join(x["fn"] for x in nofb), ["pads_voice", "sfx_voice", "fx_dly", "fx_rev"],
+            [x["ref"] for x in d["fallbacks"]][:3])
+        # I13 PUMP ducks the melodic group only; its key is the source the master follows
+        pk, pby = d.get("pump_key"), d.get("pump_by")
+        ret_perc = bool(self.find(APP, r"rb_pl\[j\] \+= rl", R)) and not self.find(APP, r"rb_l\[j\] \+= rl", R)
+        ok = bool(pk) and pk["src"] == pby and pk["kit"] != "0" and ret_perc and bool(d.get("duck_ref"))
+        add("I13", ok, "err", "PUMP ducks bass + pads only; drums, SFX and FX tails pass",
+            f"Each beat master_key({pk['src'] if pk else '?'}, kit={pk['kit'] if pk else '?'}) matches MS_PUMP_BY = {pby}; "
+            "kit != 0 sets duck_mel so the perc group (breaks, SFX, all FX returns) is never ducked." if ok else
+            f"key {pk}, pump by {pby}, returns on perc {ret_perc}.", ["m_sum", "mel_bus", "perc_bus"], [d.get("duck_ref")])
+        # I14 pads follow the bass harmony
+        hz = any(p["id"] == "harmony" and p["ref"] for p in self.probes)
+        add("I14", hz, "warn", "Pads refit their chords to the bass line",
+            f"stab_harmonize reads the bass pattern and variation playing, only while {d.get('harmony_gate')}." if hz else
+            "stab_harmonize no longer called.", ["bass_voice", "pads_voice"])
+        # I15 settings the panel changes are kept
+        un = d["unsaved_state"]
+        add("I15", not un, "warn", "Everything the panel changes is saved in presets",
+            "Each variable a knob, PRESET, OCT or the remote sets is written by pre_take." if not un else
+            "Changed by the panel but not saved (lost at power-off and in scenes): " + ", ".join(f"{x['var']} ({x['ref']})" for x in un),
+            ["presets"], [x["ref"] for x in un], "Add a PB_ record for it in pre_take / pre_put.")
+        # I16 PRESET encoder: where it does nothing
+        handled_sc = set(re.findall(r"sc == (SC_\w+)", " ".join(x["cond"] for x in d["preset_turn"])))
+        handled_pg = set(re.findall(r"page == (PG_\w+)", " ".join(x["cond"] for x in d["preset_turn"])))
+        idle = [p for p in d["pages"] if d["page_sec"].get(p) not in handled_sc and p not in handled_pg
+                and p not in ("PG_MAIN", "PG_SLOTS")]
+        d["preset_idle"] = idle
+        add("I16", True, "info", f"PRESET encoder: does nothing on {len(idle)} pages",
+            "Pages where PRESET is swallowed (preset_turn returns 1): " + ", ".join(d["page_title"].get(p, p) for p in idle),
+            [], [x["ref"] for x in d["preset_turn"]][:1])
+        inv[-1]["sev"] = "info"
+        # I17 dead code
+        dd = d["dead_fns"] + d["dup_branches"]
+        add("I17", not dd, "warn", f"No dead functions or unreachable branches ({len(dd)} found)",
+            "None." if not dd else "; ".join((f"{x['fn']}() never called" if "fn" in x else f"unreachable 'if ({x['cond']}) return'")
+                                              + f" at {x['ref']}" for x in dd), [], [x["ref"] for x in dd])
+        # I18 bank header fields used
+        bu = d["bank_unused"]
+        add("I18", not bu, "warn", "Every break-bank header field is honoured",
+            "None ignored." if not bu else "Validated but never used: " + ", ".join(f"{x['field']} ({x['ref']})" for x in bu)
+            + ". The readers assume 22.05 kHz (BK_RATE) for SLICE timing, XFADE and the S950 filter.",
+            ["flash_bank", "brk1_voice", "brk2_voice"], [x["ref"] for x in bu])
+        return inv
+
+
+# ----------------------------------------------------------------------------------------------------------
+# findings that need a sentence (doc drift, remote mismatches): all parsed, none hard-coded as fact
+# ----------------------------------------------------------------------------------------------------------
+
+
+def doc_findings(a: Analysis, d: dict):
+    r = a.r
+    # header comment claims vs code
+    hc = r.raw(BRKH)
+    if re.search(r"47-tap|6th-order", hc) and not r.find(BRK, r"\[47\]|47u"):
+        m = re.search(r"6th-order|47-tap", hc)
+        a.finding("warn", "brk_dsp.h describes a filter the code does not have",
+                  f"{BRKH}:{hc[:m.start()].count(chr(10)) + 1}",
+                  f"The header says '6th-order Butterworth + 47-tap half-band FIR'; brk_s9_set builds {d['brk']['s9_order']} "
+                  f"at {d['brk']['s9_fc']} ({d['brk']['s9_ref']}).", "doc drift")
+    top = r.raw(APP)[:4000]
+    m = re.search(r"SEQ\s+SYNC on / off", top)
+    if m and "B_SEQ" not in d["buttons"]:
+        a.finding("warn", "app.c header: SEQ toggles SYNC, but no code reads B_SEQ", f"{APP}:{top[:m.start()].count(chr(10)) + 1}",
+                  "SYNC is GLO K1 CLOCK; B_SEQ and B_REC have no handler (input() leaves them dark).", "doc drift")
+    m = re.search(r"ROUTE \(the bass's cutoff or a low-pass on the break: two only\)", top)
+    if m and len(d.get("lfo_routes", [])) > 2:
+        a.finding("info", "app.c header: LFO ROUTE 'two only'", f"{APP}:{top[:m.start()].count(chr(10)) + 1}",
+                  f"ROUTE_S has {len(d['lfo_routes'])}: {', '.join(d['lfo_routes'])}.", "doc drift")
+    # 0x51 knob numbers vs the page's knob order
+    page = [k["target"] for k in d["knobs"] if k["page"] == "PG_BREAK"]
+    mism = [f"0x51 k{x['k']} = {x['var']} (page K{page.index(x['var']) + 1 if x['var'] in page else '?'})"
+            for x in d["sysex51"] if x["var"] in page and page.index(x["var"]) != int(x["k"])]
+    if mism:
+        a.finding("info", "SysEx 0x51 knob numbers do not follow BREAK 1 TIME's knob order",
+                  d["sysex51"][0]["ref"], "; ".join(mism) + ". Only Break 1's TIME page is reachable; Break 2 has none.",
+                  "remote")
+    # the pump's source is settable to one that never fires (unless the remote refuses it and pre_put pins it)
+    pump_guarded = bool(r.find(APP, r"w == 3u && a < NMS && a != MS_PUMP_BY", r.func(APP, "remote_apply"))
+                        and r.find(APP, r"f == MS_PUMP_BY \? PB_METRO", r.func(APP, "pre_put")))
+    if d.get("pump_key") and any(s["w"] == "3" for s in d["sysex55"]) and not pump_guarded:
+        a.finding("warn", "PUMP goes silent if its source is set to anything but " + d["pump_key"]["src"],
+                  next(s["ref"] for s in d["sysex55"] if s["w"] == "3"),
+                  f"The render keys only {d['pump_key']['src']}; SysEx 0x55 w=3 a=MS_PUMP_BY and a preset's PB_MASTER "
+                  "record can store another source, after which PUMP never moves.", "control with no effect")
+    # master settings with no knob
+    with_knob = {k["target"].split()[-1] for k in d["knobs"] if k["kind"] == "KN_MST"}
+    with_knob |= {"MS_CTYPE", "MS_CAMT"} if any(k["target"].endswith("KC_TAPE") for k in d["knobs"]) else set()
+    noknob = [x for x in a.cf.members("MS_EQ_LO") if x not in with_knob and x not in ("NMS", "MS_RSV3", "MS_PUMP_BY", "MS_PUMP_ACC")]
+    if noknob:
+        a.finding("info", "Master settings with no knob", r.func_ref(APP, "remote_apply"),
+                  ", ".join(noknob) + ": reachable only through SysEx 0x55 w=3 and presets.", "remote")
+    # bass sound fields read by the engine but on no page
+    snd_knob = {re.search(r"\.(\w+)", k["target"]).group(1) for k in d["knobs"] if k["kind"] in ("KN_SNDF", "KN_SNDU8")}
+    bs = re.findall(r"FD\(bass_sound_t, (\w+)\)", r.code(APP))
+    unk = [f for f in bs if f not in snd_knob and r.find(BASS, rf"p->{f}\b")]
+    if unk:
+        a.finding("info", "Bass sound fields with no knob", r.find(APP, r"static const fld_t F_BASS").ref,
+                  ", ".join(unk) + ". Set by the 8 factory sounds and presets only. With BASS MOTION LFO on 3CYCLE the bass "
+                  "uses its own sound's stages (l, h, s), which no page edits (the LFO pages edit the global LFO).", "remote")
+    # pads / SFX triggers vs the CPU1 render
+    st = r.find(APP, r"stab_clock\(&stab,", a.render)
+    dp = r.find(APP, r"c2_voices = plat_cpu2_run\(c1_voices_job", a.render)
+    if st and dp and st.line > dp.line:
+        a.finding("info", "Pads and SFX notes start one 64-sample sub-block late", st.ref,
+                  "stab_clock / jfx_clock run on CPU0 after CPU1 has rendered the sub-block, so a chord or SFX note "
+                  "triggered inside sub-block n sounds from n+1 (up to 1.45 ms after the break and bass).", "timing")
+    if d.get("harmony_gate") and "db" not in d["harmony_gate"]:
+        a.finding("info", "Pads harmonise to a bass that is turned all the way down", r.find(APP, r"c1_vjob\.bass_on =").ref,
+                  f"The gate is {d['harmony_gate']}: a bass at level OFF (below -30 dB) still bends the chords.", "cross-part")
+    lfoc = r.find(APP, r"if \(lfo_oct > 0\.0f\) \{", a.render)
+    if lfoc and not r.find(APP, r"brk_svf_lp\(&kflt,", (lfoc.m.start(), match_brace(r.code(APP), lfoc.m.end() - 1))):
+        lfoc = None   # (the drum low-pass runs outside the DEPTH test: CUT and REZ hold at DEPTH 0)
+    if lfoc:
+        a.finding("info", "LFO OUT CUT and REZ do nothing while DEPTH is 0", lfoc.ref,
+                  "The drum low-pass (kflt, kflt2) only runs inside 'if (lfo_oct > 0)': with DEPTH OFF, ROUTE = BRK 1 / "
+                  "BRK 2 / DRUMS leaves CUT and REZ inert.", "control with no effect")
+    for x in d["unsaved_state"]:
+        a.finding("warn", f"{x['var']} is changed by the panel but never saved", x["ref"],
+                  "pre_take has no record for it, so it is lost at power-off and is not part of a scene.", "presets")
+    for x in d["bank_unused"]:
+        a.finding("warn", f"Bank header field '{x['field']}' is validated but never used", x["ref"],
+                  "brkb_hdr_valid accepts 8..48 kHz, yet the readers use BK_RATE (22.05 kHz) for SLICE timing, XFADE and "
+                  "the S950 filter: a bank at another rate plays at the wrong pitch and timing.", "dead path")
+    if d.get("preset_idle"):
+        a.finding("info", "PRESET encoder is swallowed on " + str(len(d["preset_idle"])) + " pages",
+                  d["preset_turn"][0]["ref"] if d["preset_turn"] else None,
+                  ", ".join(d["page_title"].get(p, p) for p in d["preset_idle"]) + ".", "control with no effect")
+    ro = [k for k in d["knobs"] if "read-out" in k["target"]]
+    if ro:
+        a.finding("info", "Knobs that are read-outs", ro[0]["read_ref"],
+                  ", ".join(f"{d['page_title'].get(k['page'])} K{k['k']} {k['name']}" for k in ro) + ": turning them does nothing.",
+                  "control with no effect")
+
+
+# ----------------------------------------------------------------------------------------------------------
+# layout: columns, wrapped text, ports, paths (the page only draws)
+# ----------------------------------------------------------------------------------------------------------
+
+COL_X = [12, 316, 636, 956, 1270]
+COL_W = [280, 296, 296, 290, 296]
+TITLE_PX, LINE_PX, CH_PX = 21, 21, 8.9
+
+
+def wrap(text: str, width_px: float) -> list[str]:
+    n = max(10, int(width_px / CH_PX))
+    words, out, cur = text.split(" "), [], ""
+    for w in words:
+        if len(cur) + len(w) + (1 if cur else 0) <= n:
+            cur = (cur + " " + w) if cur else w
+        else:
+            if cur:
+                out.append(cur)
+            while len(w) > n:
+                out.append(w[:n])
+                w = w[n:]
+            cur = w
+    if cur:
+        out.append(cur)
+    return out
+
+
+def hit_box(a, b) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def layout(g: dict) -> dict:
+    nodes = g["nodes"]
+    cols: dict[int, list] = {}
+    for n in nodes.values():
+        cols.setdefault(n["col"], []).append(n)
+    top = 70
+    ybot = 0
+    for c, ns in cols.items():
+        if c == 5:
+            continue
+        y = top
+        for n in ns:
+            n["x"], n["w"] = COL_X[c], COL_W[c]
+            n["wrapped_title"] = wrap(n["title"], n["w"] - 30)
+            wl = []
+            for ln in n["lines"]:
+                wl += wrap(ln, n["w"] - 30)
+            n["wrapped"] = wl
+            n["h"] = 18 + len(n["wrapped_title"]) * TITLE_PX + 6 + len(wl) * LINE_PX + (26 if n["core"] else 0) + 12
+            n["y"] = y
+            y += n["h"] + 26
+        ybot = max(ybot, y)
+    # the panel band: sections in rows of 5
+    ui = cols.get(5, [])
+    y0 = ybot + 70
+    per = 5
+    w = 296
+    rows_h = []
+    for i, n in enumerate(ui):
+        n["w"] = w
+        n["wrapped_title"] = wrap(n["title"], w - 30)
+        wl = []
+        for ln in n["lines"]:
+            wl += wrap(ln, w - 30)
+        n["wrapped"] = wl
+        n["h"] = 18 + len(n["wrapped_title"]) * TITLE_PX + 6 + len(wl) * LINE_PX + 12
+    for r0 in range(0, len(ui), per):
+        row = ui[r0:r0 + per]
+        hmax = max(n["h"] for n in row)
+        for j, n in enumerate(row):
+            n["x"] = 12 + j * (w + 16)
+            n["y"] = y0
+            n["row"] = r0 // per
+        rows_h.append(hmax)
+        y0 += hmax + 24
+    height = y0 + 20
+    width = max(COL_X[-1] + COL_W[-1], 12 + per * (w + 16)) + 12
+    # ports: spread each node side's edges by the other end's position
+    for e in g["edges"]:
+        a, b = nodes.get(e["from"]), nodes.get(e["to"])
+        if not a or not b:
+            e["skip"] = True
+            continue
+        if a["col"] == 5:
+            e["sa"], e["sb"] = "top", "bottom"
+        elif a["col"] < b["col"]:
+            e["sa"], e["sb"] = "right", "left"
+        elif a["col"] > b["col"]:
+            e["sa"], e["sb"] = "left", "right"
+        else:
+            e["sa"], e["sb"] = "right", "right"
+    sides: dict[tuple, list] = {}
+    for i, e in enumerate(g["edges"]):
+        if e.get("skip"):
+            continue
+        sides.setdefault((e["from"], e["sa"]), []).append((i, "a"))
+        sides.setdefault((e["to"], e["sb"]), []).append((i, "b"))
+    for (nid, side), lst in sides.items():
+        n = nodes[nid]
+
+        def other(item):
+            e = g["edges"][item[0]]
+            o = nodes[e["to"] if item[1] == "a" else e["from"]]
+            return (o["x"] + o["w"] / 2) if side in ("top", "bottom") else (o["y"] + o["h"] / 2)
+        lst.sort(key=other)
+        k = len(lst)
+        for j, (i, end) in enumerate(lst):
+            e = g["edges"][i]
+            if side in ("left", "right"):
+                lo, hi = n["y"] + 14, n["y"] + n["h"] - 14
+                py = lo + (hi - lo) * (j + 1) / (k + 1)
+                px = n["x"] + (n["w"] if side == "right" else 0)
+            else:
+                lo, hi = n["x"] + 20, n["x"] + n["w"] - 20
+                px = lo + (hi - lo) * (j + 1) / (k + 1)
+                py = n["y"] + (0 if side == "top" else n["h"])
+            e["p" + end] = (round(px, 1), round(py, 1))
+    placed = []
+    for e in g["edges"]:
+        if e.get("skip"):
+            continue
+        (x1, y1), (x2, y2) = e["pa"], e["pb"]
+        if e["sa"] == "top":
+            dy = max(60.0, (y1 - y2) * 0.45)
+            c = (x1, y1 - dy, x2, y2 + dy)
+        elif e["sa"] == "right" and e["sb"] == "right":
+            bulge = 70 + abs(y2 - y1) * 0.15
+            c = (x1 + bulge, y1, x2 + bulge, y2)
+        else:
+            dx = max(50.0, abs(x2 - x1) * 0.45) * (1 if x2 >= x1 else -1)
+            c = (x1 + dx, y1, x2 - dx, y2)
+        e["d"] = f"M {x1} {y1} C {c[0]:.1f} {c[1]:.1f}, {c[2]:.1f} {c[3]:.1f}, {x2} {y2}"
+        def at(t):
+            return ((1 - t) ** 3 * x1 + 3 * (1 - t) ** 2 * t * c[0] + 3 * (1 - t) * t * t * c[2] + t ** 3 * x2,
+                    (1 - t) ** 3 * y1 + 3 * (1 - t) ** 2 * t * c[1] + 3 * (1 - t) * t * t * c[3] + t ** 3 * y2)
+        e["mx"], e["my"] = [round(v, 1) for v in at(0.5)]
+        e["lx"] = e["ly"] = None
+        if e["label"] and e["layer"] in ("audio", "mod"):
+            lw, lh = len(e["label"]) * 9.4 + 14, 26
+            for t in (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82):
+                x, y = at(t)
+                box = (x - lw / 2, y - lh / 2, lw, lh)
+                if any(hit_box(box, (n["x"] - 3, n["y"] - 3, n["w"] + 6, n["h"] + 6)) for n in nodes.values()):
+                    continue
+                if any(hit_box(box, b) for b in placed):
+                    continue
+                placed.append(box)
+                e["lx"], e["ly"] = round(x, 1), round(y, 1)
+                break
+    lanes = [{"x": COL_X[i] - 8, "w": COL_W[i] + 16, "title": t} for i, t in
+             enumerate(["Sources, clock, storage", "Voices", "Strips + sends", "Buses + send FX", "Master + out"])]
+    return {"nodes": list(nodes.values()), "edges": [e for e in g["edges"] if not e.get("skip")], "width": width,
+            "height": height, "lanes": lanes, "ui_top": ybot + 30}
+
+
+# ----------------------------------------------------------------------------------------------------------
+# the page
+# ----------------------------------------------------------------------------------------------------------
 
 HTML_TEMPLATE = r'''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Breakage FM-1 - Live Extracted Signal Graph</title>
+<title>Breakage Signal Graph</title>
 <style>
 :root {
-  --bg: #0c0e13;
-  --panel: #131722;
-  --panel2: #1a2030;
-  --border: #2a3348;
-  --text: #eef2fa;
-  --muted: #9aa7c2;
-  --brk1: #38bdf8;
-  --brk2: #e5c63a;
-  --bass: #f97316;
-  --sfx: #ec4899;
-  --pads: #a78bfa;
-  --fx: #2dd4bf;
-  --master: #4ade80;
-  --clock: #94a3b8;
-  --err: #ff5555;
-  --warn: #fbbf24;
-  --ok: #34d399;
-  --info: #38bdf8;
+  --bg: #0b0e14; --panel: #141a26; --panel2: #1b2333; --border: #3a4660;
+  --text: #f4f7fc; --text2: #dde5f0; --muted: #c3cedd;
+  --err: #ff6b6b; --warn: #fcd34d; --ok: #5eead4; --info: #93c5fd; --accent: #60a5fa;
 }
 * { box-sizing: border-box; }
-html, body {
-  margin: 0; padding: 0; height: 100%; width: 100%;
-  background: var(--bg); color: var(--text);
+html, body { margin: 0; background: var(--bg); color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-  overflow: hidden;
-  -webkit-font-smoothing: antialiased;
-}
-.app { display: grid; grid-template-rows: auto 1fr; height: 100vh; }
-header {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
-  padding: 12px 18px; background: var(--panel); border-bottom: 2px solid var(--border); z-index: 10;
-}
-.brand { display: flex; align-items: baseline; gap: 10px; margin-right: 10px; }
-.brand h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: 0.4px; color: #fff; }
-.brand .sub { font-size: 13px; color: var(--muted); font-weight: 600; }
-.seg {
-  display: inline-flex; background: #0a0c11; padding: 3px; border-radius: 10px;
-  border: 1px solid var(--border); gap: 4px;
-}
-.seg button {
-  border: none; background: transparent; color: var(--muted);
-  font-size: 14px; font-weight: 700; padding: 7px 14px; border-radius: 7px; cursor: pointer;
-}
-.seg button:hover { color: #fff; background: #1c2233; }
-.seg button.active { background: #2563eb; color: #fff; box-shadow: 0 2px 10px rgba(37,99,235,0.45); }
-.seg button.active.ok { background: #059669; box-shadow: 0 2px 10px rgba(5,150,105,0.45); }
-.seg button.active.audit { background: #d97706; box-shadow: 0 2px 10px rgba(217,119,6,0.45); }
-.toggles { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 8px;
-  font-size: 13px; font-weight: 700; border: 1px solid var(--border); background: var(--panel2);
-  color: var(--text); cursor: pointer; user-select: none;
-}
-.chip.off { opacity: 0.42; background: #0f131c; }
-.chip .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-.spacer { flex: 1; }
-.zoom-box {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: #0a0c11; border: 1px solid var(--border); border-radius: 8px; padding: 3px 6px;
-}
-.zoom-box button {
-  background: var(--panel2); color: #fff; border: 1px solid var(--border);
-  border-radius: 6px; font-size: 15px; font-weight: 800; padding: 4px 10px; cursor: pointer;
-}
-.zoom-box button:hover { background: #27324b; }
-.zoom-box span { font-size: 13px; font-weight: 700; min-width: 46px; text-align: center; color: var(--muted); }
-main { display: grid; grid-template-columns: 1fr 440px; height: 100%; min-height: 0; }
-.stage-wrap {
-  position: relative; overflow: hidden; cursor: grab;
-  background:
-    radial-gradient(circle at 20% 20%, rgba(56,189,248,0.06), transparent 40%),
-    radial-gradient(circle at 80% 75%, rgba(74,222,128,0.05), transparent 40%),
-    #0b0d12;
-}
-.stage-wrap:active { cursor: grabbing; }
-svg#graph { width: 100%; height: 100%; display: block; }
-.legend-bar {
-  position: absolute; left: 16px; bottom: 14px; display: flex; flex-wrap: wrap; gap: 14px;
-  align-items: center; background: rgba(15, 19, 29, 0.92); border: 1px solid var(--border);
-  border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 600; color: var(--text);
-  backdrop-filter: blur(8px); pointer-events: none;
-}
-.leg-item { display: inline-flex; align-items: center; gap: 7px; }
-.leg-line { width: 24px; height: 4px; border-radius: 2px; display: inline-block; }
-.leg-dash { width: 24px; height: 0; border-top: 3px dashed var(--err); display: inline-block; }
-.leg-mod { width: 24px; height: 0; border-top: 3px dotted #c084fc; display: inline-block; }
-.sidebar {
-  background: var(--panel); border-left: 2px solid var(--border);
-  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-}
-.sb-head { padding: 14px 16px; border-bottom: 1px solid var(--border); background: #10141f; }
-.sb-head h2 { margin: 0 0 6px 0; font-size: 17px; font-weight: 800; color: #fff; }
-.sb-stats { display: flex; gap: 8px; flex-wrap: wrap; }
-.pill { font-size: 12px; font-weight: 800; padding: 4px 9px; border-radius: 999px; letter-spacing: 0.3px; }
-.pill.err { background: rgba(255,85,85,0.18); color: #ff8080; border: 1px solid rgba(255,85,85,0.45); }
-.pill.warn { background: rgba(251,191,36,0.16); color: #fcd34d; border: 1px solid rgba(251,191,36,0.45); }
-.pill.ok { background: rgba(52,211,153,0.16); color: #6ee7b7; border: 1px solid rgba(52,211,153,0.45); }
-.pill.info { background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.45); }
-.sb-body { overflow-y: auto; padding: 14px 16px 24px 16px; display: flex; flex-direction: column; gap: 12px; }
-.inspector {
-  background: #171e2e; border: 2px solid #3b82f6; border-radius: 12px; padding: 14px;
-}
-.inspector h3 { margin: 0 0 6px 0; font-size: 16px; color: #fff; }
-.inspector .meta { font-size: 13px; color: var(--muted); margin-bottom: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.inspector p { margin: 6px 0; font-size: 14px; line-height: 1.48; color: #e2e8f0; }
-.inspector ul { margin: 6px 0 0 18px; padding: 0; font-size: 13.5px; line-height: 1.5; color: #dbeafe; }
-.card {
-  background: var(--panel2); border: 1.5px solid var(--border); border-left-width: 5px;
-  border-radius: 10px; padding: 12px 13px; cursor: pointer; transition: 0.12s ease;
-}
-.card:hover { background: #21293d; transform: translateX(-2px); }
-.card.selected { background: #232d45; border-color: #fff; }
-.card.sev-err { border-left-color: var(--err); }
-.card.sev-warn { border-left-color: var(--warn); }
-.card.sev-ok { border-left-color: var(--ok); }
-.card.sev-info { border-left-color: var(--info); }
-.card-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.badge-id { font-size: 12px; font-weight: 900; padding: 2px 7px; border-radius: 6px; background: var(--err); color: #111; flex-shrink: 0; }
-.card.sev-warn .badge-id { background: var(--warn); }
-.card.sev-ok .badge-id { background: var(--ok); }
-.card.sev-info .badge-id { background: var(--info); }
-.card-title { font-size: 15px; font-weight: 800; color: #fff; line-height: 1.25; }
-.card-tag { margin-left: auto; font-size: 11px; font-weight: 800; text-transform: uppercase; color: var(--muted); letter-spacing: 0.4px; }
-.card-desc { font-size: 13.5px; line-height: 1.45; color: #cbd5e1; margin: 0; }
-.card-fix { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 13px; color: #86efac; font-weight: 600; }
-.audit-view { display: none; grid-column: 1 / -1; overflow-y: auto; padding: 24px 32px 48px 32px; background: var(--bg); }
-.audit-view.show { display: block; }
-.audit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 18px; max-width: 1620px; margin: 0 auto; }
-.audit-section { background: var(--panel); border: 1.5px solid var(--border); border-radius: 14px; padding: 18px 20px; }
-.audit-section h2 { margin: 0 0 12px 0; font-size: 19px; color: #fff; }
-table.cmp { width: 100%; border-collapse: collapse; font-size: 14.5px; }
-table.cmp th, table.cmp td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-table.cmp th { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; }
-.yes { color: #4ade80; font-weight: 800; }
-.no { color: #ff6b6b; font-weight: 800; }
-.mid { color: #fbbf24; font-weight: 800; }
-.lane-rect { fill: rgba(255,255,255,0.02); stroke: #252e42; stroke-width: 1.5; rx: 14; }
-.lane-title { fill: #94a3b8; font-size: 15px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; }
-.core-box { fill: rgba(56,189,248,0.04); stroke: rgba(56,189,248,0.28); stroke-width: 1.5; stroke-dasharray: 8 6; rx: 12; }
-.core-box.c1 { fill: rgba(167,139,250,0.05); stroke: rgba(167,139,250,0.34); }
-.core-label { font-size: 13px; font-weight: 800; letter-spacing: 0.8px; }
-.node { cursor: pointer; transition: opacity 0.15s ease; }
-.node rect.box { stroke-width: 2.2; rx: 10; filter: drop-shadow(0 4px 10px rgba(0,0,0,0.45)); }
-.node:hover rect.box { stroke-width: 3.4; }
-.node.dim { opacity: 0.18; }
-.node.selected rect.box { stroke: #ffffff !important; stroke-width: 3.8; }
-.node-title { fill: #ffffff; font-size: 15.5px; font-weight: 800; }
-.node-sub { fill: #cbd5e1; font-size: 12.8px; font-weight: 600; }
-.edge { fill: none; stroke-linecap: round; transition: opacity 0.15s ease, stroke-width 0.15s ease; }
-.edge.dim { opacity: 0.10; }
-.edge.hi { stroke-width: 4.4 !important; opacity: 1 !important; }
-.edge-label-bg { fill: #0d111a; stroke: #2a3348; stroke-width: 1; rx: 5; }
-.edge-label { font-size: 11.8px; font-weight: 800; fill: #e2e8f0; }
-.issue-pin { cursor: pointer; }
-.issue-pin circle { stroke: #0c0e13; stroke-width: 2.5; }
-.issue-pin text { fill: #0c0e13; font-size: 12.5px; font-weight: 900; text-anchor: middle; dominant-baseline: central; }
+  font-size: 17px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+header { position: sticky; top: 0; z-index: 20; background: var(--panel); border-bottom: 2px solid var(--border);
+  padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; }
+header h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: 0.3px; }
+.meta { font-size: 16px; color: var(--muted); }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs button, .chip, .zoom button { font: inherit; font-size: 17px; font-weight: 700; color: var(--text);
+  background: var(--panel2); border: 2px solid var(--border); border-radius: 9px; padding: 7px 14px; cursor: pointer; }
+.tabs button.on { background: #1d4ed8; border-color: #93c5fd; }
+.chip.off { opacity: 0.55; text-decoration: line-through; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill { font-size: 16px; font-weight: 800; padding: 4px 11px; border-radius: 999px; border: 2px solid; }
+.pill.err { color: var(--err); border-color: var(--err); } .pill.warn { color: var(--warn); border-color: var(--warn); }
+.pill.ok { color: var(--ok); border-color: var(--ok); } .pill.info { color: var(--info); border-color: var(--info); }
+.view { display: none; } .view.on { display: block; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 10px 16px; background: #10151f;
+  border-bottom: 1px solid var(--border); font-size: 16px; }
+.leg { display: inline-flex; align-items: center; gap: 8px; color: var(--text2); font-weight: 600; }
+.leg i { display: inline-block; width: 34px; height: 0; border-top-style: solid; }
+.stage { overflow: auto; }
+svg { display: block; }
+.lane-t { fill: #e2e8f0; font-size: 18px; font-weight: 800; letter-spacing: 0.6px; }
+.n-t { fill: #ffffff; font-size: 18px; font-weight: 800; }
+.n-l { fill: #e6edf7; font-size: 16px; font-weight: 500; }
+.n-c { font-size: 16px; font-weight: 800; }
+.node { cursor: pointer; } .node.dim { opacity: 0.25; } .node rect.b { stroke-width: 2.5; }
+.node.sel rect.b { stroke: #fff; stroke-width: 4; }
+.edge { fill: none; stroke-linecap: round; } .edge.dim { opacity: 0.08; } .edge.hi { opacity: 1 !important; }
+.e-bg { fill: #0b0e14; stroke-width: 1.5; } .e-t { font-size: 16px; font-weight: 800; fill: #f4f7fc; }
+.pin circle { stroke: #0b0e14; stroke-width: 2; } .pin text { font-size: 15px; font-weight: 900; fill: #0b0e14; text-anchor: middle; dominant-baseline: central; }
+#insp { position: fixed; right: 14px; top: 120px; width: 470px; max-height: calc(100vh - 140px); overflow: auto;
+  background: #121927; border: 3px solid var(--accent); border-radius: 12px; padding: 14px 16px; display: none; z-index: 30;
+  box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
+#insp h3 { margin: 0 0 6px; font-size: 21px; } #insp .x { float: right; }
+#insp ul { margin: 6px 0 8px 20px; padding: 0; } #insp li { margin: 3px 0; }
+code, .ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px; color: #bfe3ff; }
+.wrap { padding: 18px 20px 60px; max-width: 1580px; }
+h2 { font-size: 23px; margin: 22px 0 10px; } h3 { font-size: 19px; margin: 16px 0 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 16px; margin-bottom: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-size: 16px; text-transform: uppercase; letter-spacing: 0.4px; background: #121826; position: sticky; top: 66px; }
+td.y { color: var(--ok); font-weight: 800; } td.n { color: var(--err); font-weight: 800; } td.m { color: var(--warn); font-weight: 800; }
+.card { background: var(--panel2); border: 2px solid var(--border); border-left: 8px solid var(--info); border-radius: 10px;
+  padding: 12px 14px; margin: 10px 0; }
+.card.err { border-left-color: var(--err); } .card.warn { border-left-color: var(--warn); } .card.ok { border-left-color: var(--ok); }
+.card .t { font-size: 19px; font-weight: 800; } .card .id { font-weight: 900; margin-right: 8px; }
+.card p { margin: 6px 0 0; color: var(--text2); } .fix { color: #a7f3d0; font-weight: 700; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(620px, 1fr)); gap: 0 26px; }
 </style>
 </head>
 <body>
-<div class="app">
-  <header>
-    <div class="brand">
-      <h1>BREAKAGE FM-1 SIGNAL GRAPH</h1>
-      <span class="sub" id="gen-meta">Extracted from app/app.c</span>
-    </div>
-    <div class="seg" role="tablist">
-      <button id="btn-live" class="active" onclick="setView('live')">1. Live Signal Graph (app.c)</button>
-      <button id="btn-matrix" onclick="setView('matrix')">2. Break 1 vs Break 2 &amp; Invariant Matrix</button>
-    </div>
-    <div class="toggles" id="layer-toggles">
-      <span class="chip" id="tog-audio" onclick="toggleLayer('audio')"><span class="dot" style="background:#38bdf8"></span>Audio</span>
-      <span class="chip" id="tog-mod" onclick="toggleLayer('mod')"><span class="dot" style="background:#c084fc"></span>Clock / LFO</span>
-      <span class="chip" id="tog-ctl" onclick="toggleLayer('ctl')"><span class="dot" style="background:#fbbf24"></span>UI / Knobs</span>
-      <span class="chip" id="tog-issues" onclick="toggleLayer('issuesOnly')"><span class="dot" style="background:#ff5555"></span>Focus Unresolved</span>
-    </div>
-    <div class="spacer"></div>
-    <div class="zoom-box" id="zoom-box">
-      <button onclick="zoomBy(0.85)" title="Zoom Out">-</button>
-      <span id="zoom-pct">100%</span>
-      <button onclick="zoomBy(1.18)" title="Zoom In">+</button>
-      <button onclick="resetView()" title="Fit to Screen">Fit</button>
-    </div>
-  </header>
+<header>
+  <h1>BREAKAGE SIGNAL GRAPH</h1>
+  <span class="meta" id="meta"></span>
+  <div class="tabs">
+    <button data-v="graph" class="on">Graph</button><button data-v="controls">Controls</button>
+    <button data-v="remote">Remote + storage</button><button data-v="audit">Audit</button>
+  </div>
+  <div class="pills" id="pills"></div>
+</header>
 
-  <main>
-    <div class="stage-wrap" id="stage-wrap">
-      <svg id="graph" viewBox="0 0 1820 1120" preserveAspectRatio="xMidYMid meet"></svg>
-      <div class="legend-bar">
-        <span class="leg-item"><span class="leg-line" style="background:#94a3b8"></span>Mono Audio</span>
-        <span class="leg-item"><span class="leg-line" style="background:#38bdf8; height:5px"></span>Stereo Audio (L/R)</span>
-        <span class="leg-item"><span class="leg-mod"></span>Clock / LFO Mod</span>
-        <span class="leg-item"><span class="leg-dash"></span>Unresolved Edge</span>
-        <span class="leg-item"><span style="color:#6ee7b7;font-weight:900">(OK)</span> Verified Invariant</span>
-      </div>
-    </div>
-
-    <aside class="sidebar" id="sidebar">
-      <div class="sb-head">
-        <h2 id="sb-title">Live Invariant Audit</h2>
-        <div class="sb-stats" id="sb-stats"></div>
-      </div>
-      <div class="sb-body" id="sb-body"></div>
-    </aside>
-
-    <section class="audit-view" id="audit-view"></section>
-  </main>
-</div>
+<section class="view on" id="v-graph">
+  <div class="bar">
+    <span class="chip" data-l="audio">Audio</span><span class="chip" data-l="mod">LFO + links</span>
+    <span class="chip" data-l="clock">Clock</span><span class="chip off" data-l="ctl">Panel + remote</span>
+    <span class="leg"><i style="border-top-width:6px;border-color:#e2e8f0"></i>stereo</span>
+    <span class="leg"><i style="border-top-width:3px;border-color:#e2e8f0"></i>mono</span>
+    <span class="leg"><i style="border-top:3px dashed #e879f9"></i>LFO / link</span>
+    <span class="leg"><i style="border-top:3px dotted #cbd5e1"></i>clock</span>
+    <span class="leg"><i style="border-top:3px dashed #fbbf24"></i>panel / remote</span>
+    <span class="leg"><i style="border-top:4px dashed #ff6b6b"></i>not found in code</span>
+    <span class="zoom"><button data-z="1">100%</button> <button data-z="1.25">125%</button> <button data-z="1.5">150%</button></span>
+  </div>
+  <div class="stage" id="stage"><svg id="svg"></svg></div>
+</section>
+<section class="view" id="v-controls"><div class="wrap" id="controls"></div></section>
+<section class="view" id="v-remote"><div class="wrap" id="remote"></div></section>
+<section class="view" id="v-audit"><div class="wrap" id="audit"></div></section>
+<div id="insp"></div>
 
 <script>
-const DATA = __DATA_JSON__;
+const D = __DATA_JSON__;
 const NS = "http://www.w3.org/2000/svg";
+const G = D.graph;
+let layers = { audio: true, mod: true, clock: true, ctl: false }, sel = null, selInv = null, zoom = 1;
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const byId = Object.fromEntries(G.nodes.map(n => [n.id, n]));
+const LCOL = { mod: "#e879f9", clock: "#cbd5e1", ctl: "#fbbf24" };
 
-let viewMode = "live";
-let layers = { audio: true, mod: true, ctl: true, issuesOnly: false };
-let selectedNode = null;
-let selectedInv = null;
-let vb = { x: 0, y: 0, w: 1820, h: 1120 };
-let dragging = false, dragStart = null;
+function el(t, a = {}, txt) { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; return e; }
 
-function ln(k) { return DATA.lines[k] ? `app.c:${DATA.lines[k]}` : "app/app.c"; }
-
-function invById(id) { return DATA.invariants.find(x => x.id === id); }
-function nodeInvs(nid) { return DATA.invariants.filter(x => x.nodes.includes(nid)); }
-
-function buildGraph() {
-  const sym = DATA.brk_symmetric;
-  const pan = DATA.stereo_pan_active;
-  const mixOk = DATA.mix_all_visible;
-  const lfoOk = DATA.lfo_has_brk2_drums;
-  const sfxOk = !DATA.sfx_rev_dead_split;
-  const modOk = DATA.brk2_mod_reachable;
-  const homeOk = DATA.home_shows_brk2 && DATA.kn_home.length >= 4;
-
-  const kn1_1 = DATA.kn_brk1_p1.length ? DATA.kn_brk1_p1.join("/") : DATA.kn_brk1_p2.join("/");
-  const kn1_2 = DATA.kn_brk1_p2.join("/");
-  const kn2_1 = DATA.kn_brk2_p1.join("/");
-  const kn2_2 = DATA.kn_brk2_p2.join("/");
-  const knH = DATA.kn_home.map((n, i) => `K${i + 1} ${n}`).join(" | ");
-  const lfoS = DATA.lfo_routes.join(" | ");
-
-  const nodes = [
-    {
-      id: "clock", x: 35, y: 80, w: 255, h: 92, color: "#94a3b8", bg: "#171d29",
-      title: "MIDI Clock (24 PPQN)", sub: "Internal 40-250 BPM / USB SYNC",
-      sub2: "Bar lines, 16th steps, PB_METRO", cat: "mod", file: ln("clock"),
-      detail: "Master timebase driving sample-exact phase on Break 1 & Break 2, 16th steps on Bass/Pads/SFX, Global LFO stages, FX tempo sync, and quarter-note PUMP triggers."
-    },
-    {
-      id: "flash_bank", x: 35, y: 205, w: 255, h: 92, color: "#38bdf8", bg: "#132030",
-      title: "Flash BRKB Bank (XIP)", sub: "16x IMA-ADPCM @ 22.05 kHz",
-      sub2: "293 KB persistent flash bank", cat: "audio", file: ln("flash_bank"),
-      detail: "16 persistent break slots stored outside firmware code. Decoded into RAM buffers in the main loop so audio IRQ never stalls."
-    },
-    {
-      id: "ram_pool", x: 35, y: 330, w: 255, h: 102, color: "#38bdf8", bg: "#132030",
-      title: "3-Buffer mu-Law Pool", sub: "buf0 (.bss) | buf1 (.pool) | buf2 (split)",
-      sub2: "2 active decks + 1 shared stage", cat: "audio", file: ln("ram_pool"),
-      detail: "Three 31,232-byte 8-bit mu-law RAM buffers. Break 1 reads play_b, Break 2 reads play_b2, and 3 - play_b - play_b2 stages glitch-free bar-line swaps."
-    },
-    {
-      id: "glfo", x: 35, y: 475, w: 255, h: 102, color: "#c084fc", bg: "#211630",
-      title: "Global 3-Cycle LFO", sub: "3 sequenced stages (rate/shape/len)",
-      sub2: `ROUTE: ${lfoS}`, cat: "mod", file: ln("glfo"),
-      detail: lfoOk
-        ? `Routes to ${lfoS}. DRUMS mode sweeps Break 1 (kflt) and Break 2 (kflt2) together while preserving independent stereo PAN and FX sends.`
-        : `Currently routes only to ${lfoS}. Break 2 cannot be filtered by Global LFO.`
-    },
-    {
-      id: "ui_home", x: 35, y: 635, w: 255, h: 98, color: "#fbbf24", bg: "#241d11",
-      title: "HOME Page (PG_MAIN)", sub: knH || "K1 TEMPO | K2 BASS",
-      sub2: homeOk ? "5-part deck + live BRK2 badge" : "Shows 4 parts (BRK2 minimal)",
-      cat: "ctl", file: ln("ui_home"),
-      detail: `Live HOME knob bindings: ${knH}.`
-    },
-    {
-      id: "ui_brk1", x: 35, y: 755, w: 255, h: 90, color: "#38bdf8", bg: "#132030",
-      title: "EDIT: BREAK 1 Pages", sub: `P1: ${kn1_1}`,
-      sub2: `P2: ${kn1_2} | P3: PITCH LANE`, cat: "ctl", file: ln("ui_brk1"),
-      detail: `Break 1 pages extracted from app.c: Page 1 (${kn1_1}), Page 2 (${kn1_2}), Page 3 (${DATA.kn_brk1_p3.join("/")}).`
-    },
-    {
-      id: "ui_brk2", x: 35, y: 865, w: 255, h: 90, color: "#e5c63a", bg: "#242111",
-      title: "EDIT / ARP: BREAK 2 Pages", sub: `P1: ${kn2_1}`,
-      sub2: `P2: ${kn2_2}`, cat: "ctl", file: ln("ui_brk2"),
-      detail: `Break 2 pages extracted from app.c: Page 1 (${kn2_1}), Page 2 (${kn2_2}).`
-    },
-    {
-      id: "ui_mix", x: 35, y: 975, w: 255, h: 100, color: "#fbbf24", bg: "#241d11",
-      title: mixOk ? "EDIT: MIX (5 Strips + Window)" : `EDIT: MIX (${DATA.nmix} Strips Only)`,
-      sub: mixOk ? "BRK1 | BRK2 | BASS | SFX | PADS" : "BREAK | BASS | SFX | PADS",
-      sub2: mixOk ? "SELECT shifts K1..K4 [1-4 / 2-5]; W1-5" : "W5 mutes BRK2 blindly; MOD unreachable",
-      cat: "ctl", file: ln("ui_mix"),
-      detail: mixOk
-        ? "All 5 parts rendered with 5 live meters and 1:1 W1..W5 mute alignment. SELECT shifts K1..K4 between strips 1..4 and 2..5 across Level, Delay, Reverb, and Mod."
-        : `NMIX=${DATA.nmix} while NPART=${DATA.npart}. Break 2 has no strip or meter in MIX.`
-    },
-
-    // Col 2: Voices
-    {
-      id: "brk1_voice", x: 355, y: 120, w: 280, h: 122, color: "#38bdf8", bg: "#122133",
-      title: "Break 1 Reader [CPU0]", sub: "S950 (12-bit 2x LP+HB) or Cubic",
-      sub2: `VARI/SLICE | BARS | XFADE | ${DATA.b1.pitch ? "PITCH+OCT" : "LANE ONLY"}`,
-      sub3: "2-Bar x 16-Step Pitch Lane (bp_st)", cat: "audio", file: ln("brk1_voice"),
-      detail: "Reads play_b buffer with varispeed/slice timing, 1/2-1-2 bars, whole-break pitch + step pitch lane, and S950/Clean voice."
-    },
-    {
-      id: "brk2_voice", x: 355, y: 280, w: 280, h: 122, color: "#e5c63a", bg: "#242111",
-      title: "Break 2 Reader [CPU0]", sub: "4-pt Catmull-Rom Cubic (Clean)",
-      sub2: DATA.b2.bars && DATA.b2.xfade ? "VARI/SLICE | Own BARS & XFADE | PITCH" : "Fixed 1-Bar | Borrows Brk1 XFADE!",
-      sub3: "Whole-break PITCH (-12..+12 ST) + OCT", cat: "audio", file: ln("brk2_voice"),
-      detail: "Reads play_b2 buffer independently of Break 1 with its own variations, fit, bars, nudge, xfade, and pitch."
-    },
-    {
-      id: "bass_voice", x: 355, y: 445, w: 280, h: 112, color: "#f97316", bg: "#281910",
-      title: "Bass Synth [CPU0]", sub: "shared/bass.c (16-samp sub-blocks)",
-      sub2: "Filter, Env, Drive, Sub + Own LFO", sub3: "Own LFO can also tap 3CYCLE glfo",
-      cat: "audio", file: ln("bass_voice"),
-      detail: "2-bar basslines + 11 variations + per-line sound presets. Modulated by Global LFO (bass.xmul) when LFO ROUTE == BASS."
-    },
-    {
-      id: "pads_voice", x: 355, y: 665, w: 280, h: 108, color: "#a78bfa", bg: "#1d1730",
-      title: "Pads Poly Stab [CPU1]", sub: "stab_block (parallel on CPU1)",
-      sub2: "Waves, Sync, Notch, Noise + Own LFO", sub3: "6-page section (SELECT sound)",
-      cat: "audio", file: ln("pads_voice"),
-      detail: "Runs on CPU1 concurrently with Break + LFO + Bass on CPU0."
-    },
-    {
-      id: "sfx_voice", x: 355, y: 815, w: 280, h: 108, color: "#ec4899", bg: "#2a1322",
-      title: "SFX Jungle Synth [CPU1]", sub: "jfx_block (parallel on CPU1)",
-      sub2: "Osc/Noise/Crackle + Pitch LFO + Tilt", sub3: "Dub sirens, lasers, alarms, risers",
-      cat: "audio", file: ln("sfx_voice"),
-      detail: "Runs on CPU1. Feeds pre-delay DLY/MOD sends and its own CPU0 channel strip (FX_SDLY + sfx_comp)."
-    },
-
-    // Col 3: Channel DSP
-    {
-      id: "brk1_dsp", x: 700, y: 110, w: 270, h: 135, color: "#38bdf8", bg: "#122133",
-      title: pan ? "Break 1 Strip + Stereo PAN" : "Break 1 Strip (MONO)",
-      sub: DATA.b1.hpf && DATA.b1.tight ? "TIGHT -> HPF (k1flt) -> LFO LP (kflt)" : "LFO LP (kflt) only (No HPF/TIGHT)",
-      sub2: pan ? "Level/Mute -> Const-Power PAN L/R" : "NO PAN (sums mono L=R)",
-      sub3: "Meter: MT_BRK | Mute: W1", cat: "audio", file: ln("brk1_dsp"),
-      detail: "Break 1 post-reader channel strip: slice gate, high-pass filter, Global LFO LP filter, level/mute, and stereo pan."
-    },
-    {
-      id: "brk2_dsp", x: 700, y: 275, w: 270, h: 135, color: "#e5c63a", bg: "#242111",
-      title: pan ? "Break 2 Strip + Stereo PAN" : "Break 2 Strip (MONO)",
-      sub: lfoOk ? "TIGHT -> HPF (k2flt) -> LFO LP (kflt2)" : "TIGHT -> HPF (k2flt) | NO LFO",
-      sub2: pan ? "Level/Mute -> Const-Power PAN L/R" : "NO PAN (mono) | MIX blind",
-      sub3: mixOk ? "Meter: MT_BRK2 in MIX | Mute: W2" : "MT_BRK2 hidden from MIX | W5 blind",
-      cat: "audio", file: ln("brk2_dsp"),
-      detail: "Break 2 post-reader channel strip: slice gate (def 80%), 2-pole Butterworth HPF (def 320 Hz), Global LFO LP, level/mute, and stereo pan (def R15)."
-    },
-    {
-      id: "melodic_sum", x: 700, y: 490, w: 270, h: 112, color: "#f97316", bg: "#241914",
-      title: "Melodic Dry Sum (MONO)", sub: "rb_bass + rb_pad -> rb_l / rb_r",
-      sub2: mixOk ? "Post-level, Post-mute (W3 / W5)" : "Post-level, Post-mute (W2 / W4)",
-      sub3: "Feeds PUMP sidechain bus", cat: "audio", file: ln("melodic_sum"),
-      detail: "Bass and Pads sum into the pumped melodic bus so PUMP ducks bass & chords cleanly under drums."
-    },
-    {
-      id: "sfx_chan", x: 700, y: 785, w: 270, h: 140, color: "#ec4899", bg: "#2a1322",
-      title: "SFX Private Channel [CPU0]", sub: "FX_SDLY (private stereo delay)",
-      sub2: "sfx_mute + sfx_cut -> sfx_comp (stereo)",
-      sub3: sfxOk ? "Post-sdly -> FX_REV (send[FX_REV])" : "Post-sdly -> FX_REV (sfx_vmix split!)",
-      cat: "audio", file: ln("sfx_chan"),
-      detail: "Dedicated SFX dub delay + stereo compressor. Feeds FX_REV post-delay so echoes wash into reverb."
-    },
-    {
-      id: "send_mat", x: 700, y: 955, w: 270, h: 120, color: "#2dd4bf", bg: "#102527",
-      title: `Global Send Matrix sg[${DATA.npart}][3]`, sub: `${DATA.npart} parts x 3 mono FX send buses`,
-      sub2: modOk && sfxOk ? "All 15 send edges clean & reachable" : "Contains dead / unreachable wires!",
-      sub3: "Squared curve, pre-MIX_IN (1.0x)", cat: "audio", file: ln("send_mat"),
-      detail: "Sums per-part squared send weights into FX_DLY, FX_REV, and FX_MOD double-buffered send buses."
-    },
-
-    // Col 4: Stereo FX & Buses
-    {
-      id: "bus_unduck", x: 1055, y: 150, w: 270, h: 125, color: "#4ade80", bg: "#11241a",
-      title: "Unducked Stereo Bus (rb_pl/pr)",
-      sub: pan ? "BRK1(L/R) + BRK2(L/R) + SFX(L/R)" : "BRK1(M) + BRK2(M) + SFX(L/R)",
-      sub2: "+ DLY_ret + REV_ret + MOD_ret", sub3: "Bypasses PUMP so drums & tails punch",
-      cat: "audio", file: ln("bus_unduck"),
-      detail: "Stereo unducked bus entering master_process. Drums, SFX, and wet FX returns stay untouched by PUMP."
-    },
-    {
-      id: "bus_pump", x: 1055, y: 380, w: 270, h: 108, color: "#f97316", bg: "#281910",
-      title: "Pumped Stereo Bus (rb_l/r)", sub: "BASS + PADS (mono-to-stereo)",
-      sub2: "Ducked by master PUMP (PB_METRO)", sub3: "Joins unducked bus inside Master",
-      cat: "audio", file: ln("bus_pump"),
-      detail: "Melodic bus ducked on quarter-note beats by PB_METRO."
-    },
-    {
-      id: "fx_dly", x: 1055, y: 560, w: 270, h: 105, color: "#2dd4bf", bg: "#102527",
-      title: "FX_DLY Stereo Delay [CPU1]", sub: "Tempo-synced ping-pong / stereo width",
-      sub2: "1-block (5.8ms) lag on CPU1", sub3: "Meter: MT_DLY -> Unducked Bus",
-      cat: "audio", file: ln("fx_dly"),
-      detail: "Parallel stereo delay slot on CPU1 returning to rb_pl/rb_pr."
-    },
-    {
-      id: "fx_rev", x: 1055, y: 700, w: 270, h: 105, color: "#2dd4bf", bg: "#102527",
-      title: "FX_REV Stereo Reverb [CPU1]", sub: "Plate / PS1-8 / One Echo / Lush",
-      sub2: "1-block (5.8ms) lag on CPU1",
-      sub3: sfxOk ? "Fed by unified 5-part send[FX_REV]" : "Fed by 4 sends + special sfx_vmix",
-      cat: "audio", file: ln("fx_rev"),
-      detail: "Parallel stereo reverb slot on CPU1 returning to rb_pl/rb_pr."
-    },
-    {
-      id: "fx_mod", x: 1055, y: 840, w: 270, h: 112, color: "#2dd4bf", bg: "#102527",
-      title: "FX_MOD Stereo Mod [CPU1 / CPU0]", sub: "Chorus (CPU1 lag) | Phaser/LoFi (CPU0)",
-      sub2: modOk ? "All 5 parts (incl. BRK2) in MIX MOD" : "BRK2->MOD unreachable in UI!",
-      sub3: "Meter: MT_MOD -> Unducked Bus", cat: "audio", file: ln("fx_mod"),
-      detail: "Adaptive core slot: Chorus offloads to CPU1; Phaser/LoFi run zero-latency on CPU0."
-    },
-    {
-      id: "ui_lfo", x: 1055, y: 985, w: 270, h: 90, color: "#c084fc", bg: "#211630",
-      title: "LFO & FX Control Pages", sub: "FX: MASTER/TONE/DLY/REV/MOD",
-      sub2: `LFO: ROUTE (${DATA.lfo_routes.length} targets) + 3 Stages`,
-      cat: "ctl", file: ln("ui_lfo"),
-      detail: `Dedicated FX and LFO panel sections. LFO routes: ${lfoS}.`
-    },
-
-    // Col 5: Master & Output
-    {
-      id: "master", x: 1410, y: 215, w: 365, h: 175, color: "#4ade80", bg: "#11241a",
-      title: "Master Section [CPU0]",
-      sub: "1. PUMP Ducker (on rb_l/r, key: PB_METRO)",
-      sub2: "2. Sum Unducked + Pumped Stereo",
-      sub3: "3. 3-Band EQ -> Tape Color -> Comp -> Limiter",
-      cat: "audio", file: ln("master"),
-      detail: "loomfx stereo mastering chain with beat-keyed pump, 3-band EQ, tape saturation, glue comp, and -1.9 dBFS limiter."
-    },
-    {
-      id: "dac_out", x: 1410, y: 455, w: 365, h: 112, color: "#4ade80", bg: "#11241a",
-      title: "Stereo Output (DAC + USB Audio)", sub: "44.1 kHz 24-bit Stereo (gain_now eased)",
-      sub2: "Headphones / Line Out + BREAKAGE FM-1 UAC", sub3: "0 xruns | 256-sample block (5.8 ms)",
-      cat: "audio", file: ln("dac_out"),
-      detail: "Applies hardware master volume knob smoothly and outputs stereo 24-bit audio to DAC and USB Audio Class."
-    },
-    {
-      id: "meters", x: 1410, y: 635, w: 365, h: 138, color: "#fbbf24", bg: "#241d11",
-      title: "Peak Meters & Dry/Wet History", sub: "MT_BRK, MT_BRK2, MT_BASS, MT_HITS, MT_PADS",
-      sub2: "MT_DLY, MT_REV, MT_MOD, MT_L, MT_R",
-      sub3: mixOk ? "All 5 part meters live in MIX + HOME" : "MT_BRK2 computed, hidden from MIX!",
-      cat: "ctl", file: ln("meters"),
-      detail: "Per-block peak metering for all 5 parts, 3 FX returns, Master L/R, and 240-column dry/wet scrolling scope."
-    },
-    {
-      id: "sys_budget", x: 1410, y: 830, w: 365, h: 132, color: "#94a3b8", bg: "#161b26",
-      title: "Architecture Audit Summary",
-      sub: `Parts: ${DATA.npart} | MIX Strips: ${mixOk ? DATA.npart : DATA.nmix} | LFO Routes: ${DATA.lfo_routes.length}`,
-      sub2: `Break Symmetry: ${sym ? "PASS" : "ASYMMETRIC"} | Stereo Pan: ${pan ? "PASS" : "MONO"}`,
-      sub3: `Generated: ${DATA.generated_at}`, cat: "ctl", file: "gen_signal_graph.py",
-      detail: "Extracted live from app/app.c by the breakage-signal-graph skill."
-    }
-  ];
-
-  const edges = [
-    { from: "flash_bank", to: "ram_pool", cat: "audio", color: "#38bdf8", w: 2.5, label: "ADPCM decode" },
-    { from: "ram_pool", to: "brk1_voice", cat: "audio", color: "#38bdf8", w: 2.6, label: "play_b" },
-    { from: "ram_pool", to: "brk2_voice", cat: "audio", color: "#e5c63a", w: 2.6, label: "play_b2" },
-    { from: "clock", to: "brk1_voice", cat: "mod", color: "#94a3b8", w: 2, dash: "4 5" },
-    { from: "clock", to: "brk2_voice", cat: "mod", color: "#94a3b8", w: 2, dash: "4 5" },
-    { from: "clock", to: "bass_voice", cat: "mod", color: "#94a3b8", w: 2, dash: "4 5" },
-    { from: "clock", to: "glfo", cat: "mod", color: "#c084fc", w: 2, dash: "4 5" },
-    { from: "clock", to: "master", cat: "mod", color: "#f97316", w: 2, dash: "4 5", label: "PB_METRO (1/4 beat)", curve: -120 },
-
-    { from: "glfo", to: "bass_voice", cat: "mod", color: "#c084fc", w: 2.4, dash: "5 4", label: "BASS" },
-    { from: "glfo", to: "brk1_dsp", cat: "mod", color: "#c084fc", w: 2.4, dash: "5 4", label: lfoOk ? "BRK 1 / DRUMS" : "BREAK 1 only", curve: -35 },
-    { from: "glfo", to: "brk2_dsp", cat: "mod", color: lfoOk ? "#34d399" : "#ff5555", w: 2.6, dash: lfoOk ? "5 4" : "7 5", label: lfoOk ? "BRK 2 / DRUMS" : "MISSING LFO ROUTE", bad: !lfoOk, curve: 18 },
-
-    { from: "brk1_voice", to: "brk1_dsp", cat: "audio", color: "#38bdf8", w: 3, label: "mono s" },
-    { from: "brk2_voice", to: "brk2_dsp", cat: "audio", color: "#e5c63a", w: 3, label: "mono s2" },
-    { from: "bass_voice", to: "melodic_sum", cat: "audio", color: "#f97316", w: 3, label: "rb_bass" },
-    { from: "pads_voice", to: "melodic_sum", cat: "audio", color: "#a78bfa", w: 3, label: "rb_pad" },
-    { from: "sfx_voice", to: "sfx_chan", cat: "audio", color: "#ec4899", w: 3, label: "rb_sfx" },
-
-    { from: "brk1_dsp", to: "bus_unduck", cat: "audio", color: "#38bdf8", w: pan ? 4.2 : 2.6, label: pan ? "STEREO PAN L/R" : "MONO (L=R)", bad: !pan },
-    { from: "brk2_dsp", to: "bus_unduck", cat: "audio", color: "#e5c63a", w: pan ? 4.2 : 2.6, label: pan ? "STEREO PAN L/R" : "MONO (L=R)", bad: !pan },
-    { from: "melodic_sum", to: "bus_pump", cat: "audio", color: "#f97316", w: 3, label: "mono -> L/R" },
-    { from: "sfx_chan", to: "bus_unduck", cat: "audio", color: "#ec4899", w: 3.8, label: "stereo comp", curve: 45 },
-
-    { from: "brk1_dsp", to: "send_mat", cat: "audio", color: "#38bdf8", w: 1.8, curve: -75 },
-    { from: "brk2_dsp", to: "send_mat", cat: "audio", color: "#e5c63a", w: 1.8, curve: -55 },
-    { from: "melodic_sum", to: "send_mat", cat: "audio", color: "#f97316", w: 1.8, curve: -25 },
-    { from: "sfx_voice", to: "send_mat", cat: "audio", color: sfxOk ? "#ec4899" : "#ff5555", w: 2.2, dash: sfxOk ? "" : "6 5", label: sfxOk ? "DLY/MOD pre-sdly" : "REV DEAD in matrix!", bad: !sfxOk, curve: 35 },
-    { from: "sfx_chan", to: "fx_rev", cat: "audio", color: sfxOk ? "#34d399" : "#fbbf24", w: 2.6, label: sfxOk ? "post-sdly (send[REV])" : "post-sdly (sfx_vmix)" },
-
-    { from: "send_mat", to: "fx_dly", cat: "audio", color: "#2dd4bf", w: 2.5, label: "DLY bus", curve: -30 },
-    { from: "send_mat", to: "fx_rev", cat: "audio", color: "#2dd4bf", w: 2.5, label: "REV bus", curve: -12 },
-    { from: "send_mat", to: "fx_mod", cat: "audio", color: modOk ? "#2dd4bf" : "#ff5555", w: 2.8, dash: modOk ? "" : "7 5", label: modOk ? "MOD bus (all 5)" : "BRK2->MOD no UI!", bad: !modOk, curve: 14 },
-
-    { from: "fx_dly", to: "bus_unduck", cat: "audio", color: "#2dd4bf", w: 3.6, label: "stereo ret", curve: 58 },
-    { from: "fx_rev", to: "bus_unduck", cat: "audio", color: "#2dd4bf", w: 3.6, label: "stereo ret", curve: 82 },
-    { from: "fx_mod", to: "bus_unduck", cat: "audio", color: "#2dd4bf", w: 3.6, label: "stereo ret", curve: 105 },
-
-    { from: "bus_unduck", to: "master", cat: "audio", color: "#4ade80", w: 4.5, label: "Unducked L/R" },
-    { from: "bus_pump", to: "master", cat: "audio", color: "#f97316", w: 4.2, label: "Ducked L/R" },
-    { from: "master", to: "dac_out", cat: "audio", color: "#4ade80", w: 4.8, label: "24-bit Stereo" },
-    { from: "master", to: "meters", cat: "ctl", color: "#fbbf24", w: 2, dash: "4 4", label: "MT_L/R + hist" },
-
-    { from: "ui_brk1", to: "brk1_voice", cat: "ctl", color: "#38bdf8", w: 2, dash: "4 4", curve: -30 },
-    { from: "ui_brk2", to: "brk2_dsp", cat: "ctl", color: "#e5c63a", w: 2, dash: "4 4", curve: -18 },
-    { from: "ui_mix", to: "send_mat", cat: "ctl", color: mixOk ? "#34d399" : "#ff5555", w: 2.6, dash: "6 4", label: mixOk ? "5-strip + SELECT window" : "Only 4 strips (BRK2 blind!)", bad: !mixOk },
-    { from: "ui_lfo", to: "glfo", cat: "ctl", color: "#c084fc", w: 1.8, dash: "4 5", curve: 130 }
-  ];
-  return { nodes, edges };
-}
-
-function el(tag, attrs = {}, text = null) {
-  const e = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-  if (text !== null) e.textContent = text;
-  return e;
-}
-
-function setView(v) {
-  viewMode = v;
-  const isMat = v === "matrix";
-  const allClean = DATA.invariants.every(x => x.sev === "ok" || x.sev === "info");
-  document.getElementById("btn-live").className = !isMat ? ("active" + (allClean ? " ok" : "")) : "";
-  document.getElementById("btn-matrix").className = isMat ? "active audit" : "";
-  document.getElementById("stage-wrap").style.display = isMat ? "none" : "block";
-  document.getElementById("sidebar").style.display = isMat ? "none" : "flex";
-  document.getElementById("layer-toggles").style.display = isMat ? "none" : "flex";
-  document.getElementById("zoom-box").style.display = isMat ? "none" : "inline-flex";
-  document.getElementById("audit-view").className = isMat ? "audit-view show" : "audit-view";
-  if (isMat) renderMatrix();
-  else { renderGraph(); renderSidebar(); }
-}
-
-function toggleLayer(k) {
-  layers[k] = !layers[k];
-  const map = { audio: "tog-audio", mod: "tog-mod", ctl: "tog-ctl", issuesOnly: "tog-issues" };
-  document.getElementById(map[k]).classList.toggle("off", !layers[k]);
-  renderGraph();
-}
-
-function updateViewBox() {
-  document.getElementById("graph").setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
-  document.getElementById("zoom-pct").textContent = Math.round((1820 / vb.w) * 100) + "%";
-}
-function zoomBy(factor) {
-  const cx = vb.x + vb.w / 2, cy = vb.y + vb.h / 2;
-  const nw = Math.max(550, Math.min(2800, vb.w / factor));
-  const nh = nw * (1120 / 1820);
-  vb = { x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
-  updateViewBox();
-}
-function resetView() { vb = { x: 0, y: 0, w: 1820, h: 1120 }; updateViewBox(); }
-
-function edgeEndpoints(a, b) {
-  const acx = a.x + a.w / 2, acy = a.y + a.h / 2;
-  const bcx = b.x + b.w / 2, bcy = b.y + b.h / 2;
-  const dx = bcx - acx, dy = bcy - acy;
-  if (Math.abs(dx) > Math.abs(dy) * 0.75) {
-    return dx >= 0 ? { x1: a.x + a.w, y1: acy, x2: b.x, y2: bcy } : { x1: a.x, y1: acy, x2: b.x + b.w, y2: bcy };
-  }
-  return dy >= 0 ? { x1: acx, y1: a.y + a.h, x2: bcx, y2: b.y } : { x1: acx, y1: a.y, x2: bcx, y2: b.y + b.h };
-}
-
-function renderGraph() {
-  const svg = document.getElementById("graph");
+function draw() {
+  const svg = document.getElementById("svg");
   svg.innerHTML = "";
-  const { nodes, edges } = buildGraph();
-  const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
-
+  svg.setAttribute("viewBox", `0 0 ${G.width} ${G.height}`);
+  svg.setAttribute("width", G.width * zoom); svg.setAttribute("height", G.height * zoom);
   const defs = el("defs");
-  const cols = ["#94a3b8","#38bdf8","#e5c63a","#f97316","#a78bfa","#ec4899","#2dd4bf","#4ade80","#c084fc","#fbbf24","#ff5555","#34d399"];
+  const cols = new Set(G.edges.map(e => e.color || colorOf(e)).concat(["#ff6b6b"]));
   for (const c of cols) {
-    const m = el("marker", { id: "arr-" + c.slice(1), viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" });
-    m.appendChild(el("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: c }));
-    defs.appendChild(m);
+    const m = el("marker", { id: "a" + c.slice(1), viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "5", markerHeight: "5", orient: "auto-start-reverse" });
+    m.appendChild(el("path", { d: "M0 0 L10 5 L0 10 z", fill: c })); defs.appendChild(m);
   }
   svg.appendChild(defs);
-
-  const lanes = [
-    { x: 18, w: 290, title: "1. Clock, Storage & UI" },
-    { x: 335, w: 320, title: "2. Voices (CPU0 / CPU1)" },
-    { x: 682, w: 306, title: "3. Channel DSP & Sends" },
-    { x: 1036, w: 308, title: "4. Stereo FX & Buses" },
-    { x: 1392, w: 402, title: "5. Master, DAC & Meters" }
-  ];
-  for (const l of lanes) {
-    svg.appendChild(el("rect", { x: l.x, y: 18, width: l.w, height: 1082, class: "lane-rect" }));
-    svg.appendChild(el("text", { x: l.x + 16, y: 48, class: "lane-title" }, l.title));
+  for (const l of G.lanes) {
+    svg.appendChild(el("rect", { x: l.x, y: 10, width: l.w, height: G.ui_top - 20, rx: 12, fill: "rgba(255,255,255,0.025)", stroke: "#2b3548", "stroke-width": 1.5 }));
+    svg.appendChild(el("text", { x: l.x + 12, y: 42, class: "lane-t" }, l.title.toUpperCase()));
   }
-  svg.appendChild(el("rect", { x: 345, y: 74, width: 300, height: 505, class: "core-box" }));
-  svg.appendChild(el("text", { x: 360, y: 98, class: "core-label", fill: "#38bdf8" }, "CPU0 - REAL-TIME CORE (BREAKS + LFO + BASS)"));
-  svg.appendChild(el("rect", { x: 345, y: 615, width: 300, height: 332, class: "core-box c1" }));
-  svg.appendChild(el("text", { x: 360, y: 642, class: "core-label", fill: "#a78bfa" }, "CPU1 - PARALLEL CORE (PADS + SFX + LAG FX)"));
-
-  let hiNodes = null;
-  if (selectedInv) {
-    const inv = invById(selectedInv);
-    if (inv) hiNodes = new Set(inv.nodes);
-  } else if (selectedNode) {
-    hiNodes = new Set([selectedNode]);
-    for (const e of edges) {
-      if (e.from === selectedNode) hiNodes.add(e.to);
-      if (e.to === selectedNode) hiNodes.add(e.from);
-    }
-  } else if (layers.issuesOnly) {
-    hiNodes = new Set();
-    for (const inv of DATA.invariants) {
-      if (inv.sev === "err" || inv.sev === "warn") inv.nodes.forEach(nid => hiNodes.add(nid));
+  svg.appendChild(el("text", { x: 20, y: G.ui_top + 26, class: "lane-t" }, "THE PANEL: SECTIONS (BUTTON), THEIR KEYS AND KNOBS"));
+  const inv = selInv ? D.invariants.find(x => x.id === selInv) : null;
+  let hi = null;
+  if (sel) { hi = new Set([sel]); for (const e of G.edges) { if (e.from === sel) hi.add(e.to); if (e.to === sel) hi.add(e.from); } }
+  else if (inv && inv.nodes.length) hi = new Set(inv.nodes);
+  const gE = el("g"), gL = el("g"), gN = el("g");
+  for (const e of G.edges) {
+    if (!layers[e.layer] && !(sel && (e.from === sel || e.to === sel))) continue;
+    const c = e.found ? (e.color || colorOf(e)) : "#ff6b6b";
+    const on = hi ? (sel ? (e.from === sel || e.to === sel) : (hi.has(e.from) && hi.has(e.to))) : true;
+    const w = e.layer === "audio" ? (e.stereo ? 5.5 : 2.8) : (e.layer === "ctl" ? 2 : 2.4);
+    const p = el("path", { d: e.d, class: "edge" + (hi ? (on ? " hi" : " dim") : ""), stroke: c, "stroke-width": w,
+      "marker-end": `url(#a${c.slice(1)})`, opacity: e.layer === "ctl" && !hi ? 0.5 : (e.layer === "clock" && !hi ? 0.6 : 0.95) });
+    if (!e.found) p.setAttribute("stroke-dasharray", "10 7");
+    else if (e.layer === "mod") p.setAttribute("stroke-dasharray", "9 6");
+    else if (e.layer === "clock") p.setAttribute("stroke-dasharray", "2 6");
+    else if (e.layer === "ctl") p.setAttribute("stroke-dasharray", "7 6");
+    p.appendChild(el("title", {}, `${byId[e.from].title} -> ${byId[e.to].title}${e.label ? " (" + e.label + ")" : ""}${e.note ? ": " + e.note : ""}${e.ref ? "  " + e.ref : ""}`));
+    gE.appendChild(p);
+    const lx = e.lx != null ? e.lx : (hi && on ? e.mx : null), ly = e.ly != null ? e.ly : e.my;
+    if (e.label && lx != null && (!hi || on)) {
+      const tw = e.label.length * 9.4 + 14;
+      gL.appendChild(el("rect", { x: lx - tw / 2, y: ly - 13, width: tw, height: 26, rx: 6, class: "e-bg", stroke: c }));
+      gL.appendChild(el("text", { x: lx, y: ly + 6, "text-anchor": "middle", class: "e-t" }, e.label));
     }
   }
-
-  const gEdges = el("g"), gLbls = el("g");
-  for (const e of edges) {
-    if (!layers[e.cat]) continue;
-    const a = byId[e.from], b = byId[e.to];
-    if (!a || !b) continue;
-    const { x1, y1, x2, y2 } = edgeEndpoints(a, b);
-    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, curve = e.curve || 0;
-    const cx = mx, cy = my + curve;
-    const d = curve
-      ? `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`
-      : `M ${x1} ${y1} C ${x1 + (x2 - x1) * 0.45} ${y1}, ${x1 + (x2 - x1) * 0.55} ${y2}, ${x2} ${y2}`;
-
-    const isHi = hiNodes
-      ? (selectedNode ? (e.from === selectedNode || e.to === selectedNode)
-         : selectedInv ? (hiNodes.has(e.from) && hiNodes.has(e.to))
-         : Boolean(e.bad))
-      : false;
-    let cls = "edge" + (hiNodes ? (isHi ? " hi" : " dim") : "");
-    const path = el("path", { d, class: cls, stroke: e.color, "stroke-width": e.w || 2.4, "marker-end": `url(#arr-${e.color.slice(1)})` });
-    if (e.dash) path.setAttribute("stroke-dasharray", e.dash);
-    gEdges.appendChild(path);
-
-    if (e.label) {
-      const lx = curve ? (0.25 * x1 + 0.5 * cx + 0.25 * x2) : mx;
-      const ly = curve ? (0.25 * y1 + 0.5 * cy + 0.25 * y2) : my;
-      const tw = e.label.length * 7.2 + 14;
-      const lg = el("g", { opacity: (hiNodes && !isHi) ? "0.14" : "1" });
-      lg.appendChild(el("rect", { x: lx - tw / 2, y: ly - 11, width: tw, height: 21, class: "edge-label-bg", stroke: e.bad ? "#ff5555" : "#2a3348" }));
-      lg.appendChild(el("text", { x: lx, y: ly + 3.5, "text-anchor": "middle", class: "edge-label", fill: e.bad ? "#ff9090" : "#e2e8f0" }, e.label));
-      gLbls.appendChild(lg);
+  for (const n of G.nodes) {
+    const invs = D.invariants.filter(x => x.nodes.includes(n.id) && (x.sev === "err" || x.sev === "warn"));
+    const bad = n.refs.length === 0 || invs.some(x => x.sev === "err");
+    const g = el("g", { class: "node" + (hi && !hi.has(n.id) ? " dim" : "") + (sel === n.id ? " sel" : "") });
+    g.addEventListener("click", ev => { ev.stopPropagation(); selInv = null; sel = sel === n.id ? null : n.id; draw(); inspect(); });
+    g.appendChild(el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 10, class: "b", fill: "#151c2b", stroke: bad ? "#ff6b6b" : n.color }));
+    g.appendChild(el("rect", { x: n.x + 2, y: n.y + 2, width: 8, height: n.h - 4, rx: 3, fill: n.color }));
+    let y = n.y + 28;
+    for (const t of n.wrapped_title) { g.appendChild(el("text", { x: n.x + 20, y, class: "n-t" }, t)); y += 21; }
+    y += 4;
+    for (const t of n.wrapped) { g.appendChild(el("text", { x: n.x + 20, y, class: "n-l" }, t)); y += 21; }
+    if (n.core) {
+      const cc = n.core.startsWith("CPU1") ? "#c4b5fd" : n.core.includes("+") ? "#f9a8d4" : "#7dd3fc";
+      g.appendChild(el("rect", { x: n.x + 18, y: y - 6, width: n.core.length * 10 + 18, height: 25, rx: 6, fill: "none", stroke: cc, "stroke-width": 2 }));
+      g.appendChild(el("text", { x: n.x + 27, y: y + 12, class: "n-c", fill: cc }, n.core));
     }
-  }
-  svg.appendChild(gEdges);
-  svg.appendChild(gLbls);
-
-  const gNodes = el("g");
-  for (const n of nodes) {
-    const invs = nodeInvs(n.id);
-    const hasErr = invs.some(x => x.sev === "err");
-    const stroke = hasErr ? "#ff5555" : n.color;
-    const g = el("g", { class: "node" + (hiNodes && !hiNodes.has(n.id) ? " dim" : "") + (selectedNode === n.id ? " selected" : "") });
-    g.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      selectedInv = null;
-      selectedNode = selectedNode === n.id ? null : n.id;
-      renderGraph(); renderSidebar();
-    });
-    g.appendChild(el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: n.bg, stroke, class: "box" }));
-    g.appendChild(el("rect", { x: n.x + 1, y: n.y + 1, width: 7, height: n.h - 2, fill: stroke, rx: 3 }));
-    g.appendChild(el("text", { x: n.x + 18, y: n.y + 27, class: "node-title" }, n.title));
-    if (n.sub) g.appendChild(el("text", { x: n.x + 18, y: n.y + 51, class: "node-sub" }, n.sub));
-    if (n.sub2) g.appendChild(el("text", { x: n.x + 18, y: n.y + 72, class: "node-sub", fill: "#94a3b8" }, n.sub2));
-    if (n.sub3) g.appendChild(el("text", { x: n.x + 18, y: n.y + 93, class: "node-sub", fill: "#94a3b8" }, n.sub3));
-
-    // Show unresolved badges first, else compact green OK badge
-    const badInvs = invs.filter(x => x.sev === "err" || x.sev === "warn");
-    const pins = badInvs.length ? badInvs : invs.slice(0, 2);
-    pins.forEach((inv, idx) => {
-      const bx = n.x + n.w - 14 - idx * 30, by = n.y - 2;
-      const fill = inv.sev === "err" ? "#ff5555" : inv.sev === "warn" ? "#fbbf24" : inv.sev === "ok" ? "#34d399" : "#38bdf8";
-      const pin = el("g", { class: "issue-pin" });
-      pin.appendChild(el("circle", { cx: bx, cy: by, r: 13.5, fill }));
-      pin.appendChild(el("text", { x: bx, y: by }, inv.id));
-      pin.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        selectedNode = null;
-        selectedInv = selectedInv === inv.id ? null : inv.id;
-        renderGraph(); renderSidebar();
-      });
+    invs.slice(0, 3).forEach((x, i) => {
+      const pin = el("g", { class: "pin" }), cx = n.x + n.w - 16 - i * 34, cy = n.y + 2;
+      pin.appendChild(el("circle", { cx, cy, r: 15, fill: x.sev === "err" ? "#ff6b6b" : "#fcd34d" }));
+      pin.appendChild(el("text", { x: cx, y: cy }, x.id));
       g.appendChild(pin);
     });
-    gNodes.appendChild(g);
+    g.appendChild(el("title", {}, n.refs.join("  ")));
+    gN.appendChild(g);
   }
-  svg.appendChild(gNodes);
-  updateViewBox();
+  svg.appendChild(gE); svg.appendChild(gN); svg.appendChild(gL);
+}
+function colorOf(e) { return e.layer === "audio" ? (byId[e.from].kind === "ctl" ? "#fbbf24" : byId[e.from].color) : LCOL[e.layer] || "#e2e8f0"; }
+
+function inspect() {
+  const box = document.getElementById("insp");
+  if (!sel) { box.style.display = "none"; return; }
+  const n = byId[sel];
+  const ins = G.edges.filter(e => e.to === n.id), outs = G.edges.filter(e => e.from === n.id);
+  const li = (e, o) => `<li>${esc(byId[o].title)}${e.label ? " <b>(" + esc(e.label) + ")</b>" : ""}${e.note ? ": " + esc(e.note) : ""} ${e.ref ? `<span class="ref">${esc(e.ref)}</span>` : '<b style="color:#ff6b6b">not found</b>'}</li>`;
+  box.innerHTML = `<button class="chip x" onclick="sel=null;draw();inspect()">Close</button><h3>${esc(n.title)}</h3>
+    ${n.core ? `<div><b>Core:</b> ${esc(n.core)}</div>` : ""}
+    <div>${n.refs.map(r => `<div class="ref">${esc(r)}</div>`).join("")}</div>
+    <ul>${n.lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul>
+    ${n.detail ? `<p>${esc(n.detail)}</p>` : ""}
+    ${ins.length ? `<b>In (${ins.length})</b><ul>${ins.map(e => li(e, e.from)).join("")}</ul>` : ""}
+    ${outs.length ? `<b>Out (${outs.length})</b><ul>${outs.map(e => li(e, e.to)).join("")}</ul>` : ""}`;
+  box.style.display = "block";
 }
 
-function renderSidebar() {
-  const { nodes, edges } = buildGraph();
-  const nErr = DATA.invariants.filter(x => x.sev === "err").length;
-  const nWarn = DATA.invariants.filter(x => x.sev === "warn").length;
-  const nOk = DATA.invariants.filter(x => x.sev === "ok").length;
-  document.getElementById("sb-stats").innerHTML = `
-    ${nErr ? `<span class="pill err">${nErr} Errors</span>` : ""}
-    ${nWarn ? `<span class="pill warn">${nWarn} Asymmetries</span>` : ""}
-    <span class="pill ok">${nOk} Passing</span>
-    <span class="pill info">Click card to highlight</span>
-  `;
+const T = (head, rows) => `<table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+const yn = (v, y = "yes", n = "NO") => v === null || v === undefined ? `<td>-</td>` : (v ? `<td class="y">${y}</td>` : `<td class="n">${n}</td>`);
+const R = r => r ? `<span class="ref">${esc(r)}</span>` : `<b style="color:#ff6b6b">not found</b>`;
 
-  let html = "";
-  if (selectedNode) {
-    const n = nodes.find(x => x.id === selectedNode);
-    if (n) {
-      const ins = edges.filter(e => e.to === n.id).map(e => (nodes.find(x => x.id === e.from) || {}).title + (e.label ? ` (${e.label})` : ""));
-      const outs = edges.filter(e => e.from === n.id).map(e => (nodes.find(x => x.id === e.to) || {}).title + (e.label ? ` (${e.label})` : ""));
-      html += `
-        <div class="inspector">
-          <h3>${n.title}</h3>
-          <div class="meta">${n.file}</div>
-          <p>${n.detail}</p>
-          ${ins.length ? `<p><strong>Inputs (${ins.length}):</strong></p><ul>${ins.map(x => `<li>${x}</li>`).join("")}</ul>` : ""}
-          ${outs.length ? `<p><strong>Outputs (${outs.length}):</strong></p><ul>${outs.map(x => `<li>${x}</li>`).join("")}</ul>` : ""}
-        </div>`;
+function controls() {
+  let h = `<h2>Knobs per page</h2><p>Parsed from <code>KN[NPG][4]</code> (${R(D.kn_ref)}), <code>KN_MIX_TBL</code> and the LFO's route-dependent CUT / REZ. "Read" means something past the UI (the render, an engine, the main loop) reads the value; "saved" means <code>pre_take</code> writes it to presets.</p>`;
+  const order = ["SC_MAIN"].concat(D.sel_ring.filter(s => s !== "SC_MAIN"), Object.keys(D.sections).filter(s => !D.sel_ring.includes(s)));
+  for (const sc of order) {
+    const s = D.sections[sc]; if (!s) continue;
+    const rows = [];
+    for (const pg of s.pages) {
+      const ks = D.knobs.filter(k => k.page === pg);
+      if (!ks.length) { rows.push(`<tr><td><b>${esc(D.page_title[pg] || pg)}</b></td><td colspan="6">(a view: the knobs work its first page)</td></tr>`); continue; }
+      for (const k of ks) rows.push(`<tr><td><b>${esc(D.page_title[pg] || pg)}</b></td><td>K${k.k} <b>${esc(k.name || "")}</b>${k.via ? `<br><span class="meta">${esc(k.via)}</span>` : ""}</td><td><code>${esc(k.target)}</code></td><td>${esc(k.range)}</td><td>${esc(k.node || "-")}</td>${yn(k.read)}${yn(k.saved)}<td>${R(k.read_ref)}</td></tr>`);
     }
+    h += `<h3>${esc(sc === "SC_MAIN" ? "HOME" : D.page_title[s.first] || sc)} <span class="meta">button ${esc(s.button)}, EDIT next ${esc(s.next)}, hint "${esc(s.hint)}"</span></h3>` +
+      T(["Page", "Knob", "Sets", "Range / list", "Node", "Read", "Saved", "Read at"], rows);
   }
-  for (const inv of DATA.invariants) {
-    const sel = selectedInv === inv.id ? " selected" : "";
-    html += `
-      <div class="card sev-${inv.sev}${sel}" onclick="pickInv('${inv.id}')">
-        <div class="card-top">
-          <span class="badge-id">${inv.id}</span>
-          <span class="card-title">${inv.title}</span>
-          <span class="card-tag">${inv.tag}</span>
-        </div>
-        <p class="card-desc">${inv.desc}</p>
-        <div class="card-fix">${inv.fix}</div>
-      </div>`;
-  }
-  document.getElementById("sb-body").innerHTML = html;
+  h += `<h2>Keys</h2>` + T(["Section", "White + black keys play"], Object.entries(D.key_part).map(([s, p]) => `<tr><td>${esc(s)}</td><td>${esc(p)}</td></tr>`)
+    .concat([`<tr><td>others</td><td>${esc(D.key_default)} (${R(D.key_part_ref)})</td></tr>`, `<tr><td>SC_MIX</td><td>white 1..${D.parts.length}: mute MIX_ORD strips ${R(D.mix_mute_ref)}</td></tr>`]));
+  h += `<h2>Buttons</h2>` + T(["Button", "Handled at"], D.buttons_all.map(b => `<tr><td><b>${esc(b)}</b></td><td>${D.buttons[b] ? R(D.buttons[b]) : (b === "B_FX" || b === "B_LFO" || b === "B_GLO" ? "via SEC[].button " + R(D.buttons["SEC[].button"]) : '<b style="color:#fcd34d">no handler (dark)</b>')}</td></tr>`));
+  h += `<h2>Encoders</h2>` + T(["Encoder", "Read at"], D.encoders_all.map(e => `<tr><td><b>${esc(e)}</b></td><td>${R(D.encoders[e])}</td></tr>`));
+  h += `<p>SELECT ring: ${D.sel_ring.map(esc).join(" &rarr; ")} ${R(D.sel_ring_ref)}. ENV opens: ${Object.entries(D.env_page).map(([a, b]) => esc(a + " " + b)).join(", ")}. OCT moves: ${Object.entries(D.oct_part).map(([a, b]) => esc(a + " " + b)).join(", ")}.</p>`;
+  h += `<h2>PRESET encoder</h2>` + T(["Where", "Does", "At"], D.preset_turn.map(x => `<tr><td><code>${esc(x.cond)}</code></td><td><code>${esc(x.act)}</code></td><td>${R(x.ref)}</td></tr>`));
+  document.getElementById("controls").innerHTML = h;
 }
 
-function pickInv(id) {
-  selectedNode = null;
-  selectedInv = selectedInv === id ? null : id;
-  renderGraph(); renderSidebar();
+function remote() {
+  let h = `<h2>SysEx commands (F0 7D 57 cmd .. F7)</h2>` + T(["Cmd", "Min len", "Does", "At"], D.sysex.map(c => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.min || "-")}</td><td><code>${esc(c.act)}</code></td><td>${R(c.ref)}</td></tr>`));
+  h += `<h3>0x55 what a v (applied in the main loop)</h3>` + T(["what", "guard", "does", "at"], D.sysex55.map(c => `<tr><td>${esc(c.w)}</td><td><code>${esc(c.guard)}</code></td><td><code>${esc(c.act)}</code></td><td>${R(c.ref)}</td></tr>`));
+  h += `<h3>0x51 knob k value+64</h3>` + T(["k", "sets", "at"], D.sysex51.map(c => `<tr><td>${esc(c.k)}</td><td><code>${esc(c.var)}</code></td><td>${R(c.ref)}</td></tr>`));
+  h += `<h2>USB break-bank upload (cmd ${esc(D.usb_cmd)})</h2><p>Header at ${esc(D.bank_hdr)}; data regions ${esc(D.bank_regions.join(", "))}. Browser: ${R(D.web_ref)}.</p>` +
+    T(["Step", "At"], D.usb_steps.map(s => `<tr><td>${esc(s.what)}</td><td>${R(s.ref)}</td></tr>`));
+  h += `<h2>MIDI clock</h2><p>In: ${esc(D.clock_in.join(", "))}. Out: ${D.clock_out.length ? esc(D.clock_out.join(", ")) : "nothing (the firmware sends no clock and no notes)"}. Internal tempo ${esc(D.int_bpm_range)} BPM.</p>`;
+  h += `<h2>Presets (BRG1 records)</h2><p>Blocks: ${esc(D.preset_blocks.join(", "))}. ${D.nslot} scene slots; LOAD at ${esc(D.slot_q.join(" / "))}; kept in flash ${D.autosave_ms} ms after the transport stops.</p>` +
+    T(["PB_GLOBAL field", "Saved (pre_take)", "Loaded (pre_put)"], D.preset_fields.map(f => `<tr><td><code>${esc(f.field)}</code></td><td>${R(f.saved)}</td><td>${f.loaded ? R(f.loaded) : (f.field === "PG_BPM" ? "own branch (2 bytes)" : '<b style="color:#fcd34d">no branch</b>')}</td></tr>`));
+  h += `<h2>Cores</h2><p>fm1.toml: cpu2 = ${esc(D.toml.cpu2)}, cpu2_fallback = ${esc(D.toml.cpu2_fallback)}, o2 = ${esc(D.toml.o2)} (dsp_o2.c includes ${esc(D.o2_files.join(", "))}).</p>` +
+    T(["CPU1 job runs", "At"], D.c1_calls.map(c => `<tr><td>${esc(c.what)}</td><td>${R(c.ref)}</td></tr>`)) +
+    T(["Dispatch", "At"], D.dispatch.map(c => `<tr><td>plat_cpu2_run(${esc(c.fn)})</td><td>${R(c.ref)}</td></tr>`)) +
+    T(["Fallback (CPU0 runs it)", "At"], D.fallbacks.map(c => `<tr><td>${esc(c.fn)}()</td><td>${R(c.ref)}</td></tr>`));
+  document.getElementById("remote").innerHTML = h;
 }
 
-function yn(v, yesTxt = "Yes", noTxt = "Missing") {
-  return v ? `<td class="yes">${yesTxt}</td>` : `<td class="no">${noTxt}</td>`;
+function audit() {
+  let h = `<h2>Invariants</h2>`;
+  for (const x of D.invariants) h += `<div class="card ${x.sev}" onclick="pickInv('${x.id}')"><span class="id">${x.id}</span><span class="t">${esc(x.title)}</span> <span class="pill ${x.sev}">${x.sev.toUpperCase()}</span><p>${esc(x.desc)}</p>${x.refs.length ? `<p>${x.refs.map(R).join(" ")}</p>` : ""}${x.fix ? `<p class="fix">${esc(x.fix)}</p>` : ""}</div>`;
+  h += `<h2>Findings in the code</h2>`;
+  for (const f of D.findings) h += `<div class="card ${f.sev}"><span class="t">${esc(f.title)}</span> <span class="pill ${f.sev}">${esc(f.kind)}</span><p>${esc(f.text)}</p><p>${R(f.ref)}</p></div>`;
+  const b1 = D.b1, b2 = D.b2, rows = [["HPF", "hpf"], ["TIGHT gate", "tight"], ["Whole PITCH", "pitch"], ["OCT -/+", "oct"], ["PAN", "pan"], ["BARS", "bars"], ["XFADE", "xfade"], ["FIT", "fit"], ["NUDGE", "nudge"], ["S950 voice", "s9"], ["PITCH lane", "lane"], ["TAIL", "tail"]];
+  h += `<h2>Break 1 vs Break 2</h2>` + T(["Capability", "Break 1", "Break 2"], rows.map(([a, k]) => `<tr><td>${a}</td>${yn(b1[k])}${yn(b2[k], "yes", "no")}</tr>`).concat([`<tr><td>Interpolation</td><td>${esc(D.brk.clean)} (CLEAN)</td><td>${esc(D.brk.b2_interp)}</td></tr>`]));
+  h += `<h2>Evidence probes (${D.probes.length})</h2>` + T(["Path", "Found at"], D.probes.map(p => `<tr><td>${esc(p.what)}</td><td>${R(p.ref)}</td></tr>`));
+  document.getElementById("audit").innerHTML = h;
 }
+function pickInv(id) { selInv = selInv === id ? null : id; sel = null; show("graph"); draw(); inspect(); }
 
-function renderMatrix() {
-  const b1 = DATA.b1, b2 = DATA.b2;
-  document.getElementById("audit-view").innerHTML = `
-    <div class="audit-grid">
-      <div class="audit-section">
-        <h2>Break 1 vs Break 2 Live Parity (app/app.c)</h2>
-        <table class="cmp">
-          <thead><tr><th>Capability</th><th>Break 1</th><th>Break 2</th></tr></thead>
-          <tbody>
-            <tr><td>HPF (2-pole Butterworth SVF)</td>${yn(b1.hpf)}${yn(b2.hpf)}</tr>
-            <tr><td>TIGHT Slice Gate (20..100%)</td>${yn(b1.tight)}${yn(b2.tight)}</tr>
-            <tr><td>Whole-Break PITCH (-12..+12 ST)</td>${yn(b1.pitch)}${yn(b2.pitch)}</tr>
-            <tr><td>OCT- / OCT+ Transpose</td>${yn(b1.oct)}${yn(b2.oct)}</tr>
-            <tr><td>Constant-Power Stereo PAN</td>${yn(b1.pan)}${yn(b2.pan)}</tr>
-            <tr><td>Independent BARS (1/2, 1, 2)</td>${yn(b1.bars)}${yn(b2.bars)}</tr>
-            <tr><td>Independent XFADE (0..20 ms)</td>${yn(b1.xfade)}${yn(b2.xfade)}</tr>
-            <tr><td>FIT (VARI / SLICE) &amp; NUDGE</td>${yn(b1.fit && b1.nudge)}${yn(b2.fit && b2.nudge)}</tr>
-            <tr><td>Page 1 Knobs</td><td><code>${(DATA.kn_brk1_p1.length ? DATA.kn_brk1_p1 : DATA.kn_brk1_p2).join(" | ")}</code></td><td><code>${DATA.kn_brk2_p1.join(" | ")}</code></td></tr>
-            <tr><td>Page 2 Knobs</td><td><code>${DATA.kn_brk1_p2.join(" | ")}</code></td><td><code>${DATA.kn_brk2_p2.join(" | ")}</code></td></tr>
-            <tr><td>Hero Extras (S950 + Pitch Lane)</td>${yn(b1.s950 && b1.pitch_lane, "S950 + Pitch Lane")}<td class="mid">Clean Cubic (CPU-safe)</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="audit-section">
-        <h2>Graph Invariants Status (${DATA.generated_at})</h2>
-        <table class="cmp">
-          <thead><tr><th>ID</th><th>Status</th><th>Invariant</th></tr></thead>
-          <tbody>
-            ${DATA.invariants.map(inv => `
-              <tr>
-                <td><strong>${inv.id}</strong></td>
-                <td class="${inv.sev === 'ok' ? 'yes' : inv.sev === 'err' ? 'no' : 'mid'}">${inv.sev.toUpperCase()}</td>
-                <td><strong>${inv.title}</strong><br><span style="color:#9aa7c2;font-size:13px">${inv.desc}</span></td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>`;
+function show(v) {
+  document.querySelectorAll(".view").forEach(x => x.classList.toggle("on", x.id === "v-" + v));
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  if (location.hash !== "#" + v) history.replaceState(null, "", "#" + v);
+  if (v !== "graph") document.getElementById("insp").style.display = "none";
 }
-
-// Pan & Zoom
-const wrap = document.getElementById("stage-wrap");
-wrap.addEventListener("mousedown", (e) => {
-  if (e.target.closest(".node") || e.target.closest(".issue-pin")) return;
-  dragging = true; dragStart = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y };
-});
-window.addEventListener("mousemove", (e) => {
-  if (!dragging) return;
-  const r = wrap.getBoundingClientRect();
-  vb.x = dragStart.vx - (e.clientX - dragStart.x) * (vb.w / r.width);
-  vb.y = dragStart.vy - (e.clientY - dragStart.y) * (vb.h / r.height);
-  updateViewBox();
-});
-window.addEventListener("mouseup", () => { dragging = false; });
-wrap.addEventListener("wheel", (e) => { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.12 : 0.89); }, { passive: false });
-wrap.addEventListener("click", (e) => {
-  if (!e.target.closest(".node") && !e.target.closest(".issue-pin")) {
-    selectedNode = null; selectedInv = null; renderGraph(); renderSidebar();
-  }
-});
-
-document.getElementById("gen-meta").textContent = `Extracted from app/app.c (${DATA.generated_at})`;
-setView("live");
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => show(b.dataset.v));
+document.querySelectorAll(".chip[data-l]").forEach(c => c.onclick = () => { layers[c.dataset.l] = !layers[c.dataset.l]; c.classList.toggle("off", !layers[c.dataset.l]); draw(); });
+document.querySelectorAll(".zoom button").forEach(b => b.onclick = () => { zoom = +b.dataset.z; draw(); });
+document.getElementById("stage").addEventListener("click", () => { sel = null; selInv = null; draw(); inspect(); });
+const cnt = s => D.invariants.filter(x => x.sev === s).length;
+document.getElementById("pills").innerHTML = ["err", "warn", "ok", "info"].map(s => cnt(s) ? `<span class="pill ${s}">${cnt(s)} ${s.toUpperCase()}</span>` : "").join("");
+document.getElementById("meta").textContent = `read from ${D.sources.length} files, ${D.generated_at}`;
+draw(); controls(); remote(); audit();
+show((location.hash || "#graph").slice(1));
 </script>
 </body>
 </html>
@@ -1134,46 +2083,71 @@ setView("live");
 
 def detect_repo_root() -> Path:
     here = Path(__file__).resolve()
-    for p in here.parents:
-        if (p / "app" / "app.c").is_file():
+    for p in [Path.cwd()] + list(here.parents):
+        if (p / "app" / "app.c").is_file() and (p / "shared").is_dir():
             return p
-    if (Path.cwd() / "app" / "app.c").is_file():
-        return Path.cwd()
     return here.parents[3]
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Extract and render the Breakage FM-1 signal graph from app/app.c.")
-    repo_root = detect_repo_root()
-    ap.add_argument("--app", type=Path, default=repo_root / "app" / "app.c", help="Path to app/app.c")
-    ap.add_argument("--out", type=Path, default=repo_root / "tools" / "signal_graph.html", help="Output HTML path")
+    ap = argparse.ArgumentParser(description="Read the Breakage firmware and render its signal graph.")
+    root = detect_repo_root()
+    ap.add_argument("--repo", type=Path, default=root, help="Breakage repository root (holds app/ and shared/)")
+    ap.add_argument("--app", type=Path, default=None, help="(kept for compatibility) path to app/app.c: its repo is used")
+    ap.add_argument("--out", type=Path, default=None, help="Output HTML (default <repo>/tools/signal_graph.html)")
     ap.add_argument("--strict", action="store_true", help="Exit 1 if any ERR invariant fails")
-    ap.add_argument("--open", action="store_true", help="Open rendered HTML in Google Chrome")
+    ap.add_argument("--open", action="store_true", help="Open the page in Google Chrome")
+    ap.add_argument("--json", type=Path, default=None, help="Also write the extracted data as JSON")
     args = ap.parse_args()
+    repo_root = (args.app.resolve().parents[1] if args.app else args.repo.resolve())
+    out = args.out or repo_root / "tools" / "signal_graph.html"
 
-    data = analyze_app_c(args.app)
-    html = HTML_TEMPLATE.replace("__DATA_JSON__", json.dumps(data))
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(html, encoding="utf-8")
+    repo = Repo(repo_root)
+    a = Analysis(repo)
+    d = a.run()
+    doc_findings(a, d)
+    g = layout(d.pop("graph"))
+    d["graph"] = g
+    srcs = sorted(set([p["file"] for p in d["probes"]] + [APP, APPH, TOML, WEB, BRKH, LOOMH, MCLK, "app/bass_data.h",
+                                                       "app/stab_data.h", "app/sfx_data.h", "app/break_vars.h"]))
+    d["sources"] = [s for s in srcs if repo.has(s)]
+    d["generated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    d["source_root"] = "."   # paths in the page are relative to the repo root
+    blob = json.dumps(d, default=str)
+    if str(repo_root) in blob:
+        blob = blob.replace(str(repo_root) + "/", "").replace(str(repo_root), ".")
+    html = HTML_TEMPLATE.replace("__DATA_JSON__", blob.replace("</", "<\\/"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html, encoding="utf-8")
+    if args.json:
+        args.json.write_text(json.dumps(d, indent=1, default=str), encoding="utf-8")
 
-    n_err = sum(1 for x in data["invariants"] if x["sev"] == "err")
-    n_warn = sum(1 for x in data["invariants"] if x["sev"] == "warn")
-    n_ok = sum(1 for x in data["invariants"] if x["sev"] == "ok")
-    print(f"Breakage Signal Graph -> {args.out}")
-    print(f"Summary: {n_ok} OK, {n_warn} WARN, {n_err} ERR (parts={data['npart']}, lfo_routes={len(data['lfo_routes'])}, brk_sym={data['brk_symmetric']}, pan={data['stereo_pan_active']})")
-    for inv in data["invariants"]:
-        print(f"  [{inv['sev'].upper():4s}] {inv['id']} {inv['title']}")
-
+    inv = d["invariants"]
+    cnt = {s: sum(1 for x in inv if x["sev"] == s) for s in ("ok", "info", "warn", "err")}
+    try:
+        shown = out.resolve().relative_to(repo_root)
+    except ValueError:
+        shown = out
+    print(f"Breakage Signal Graph -> {shown}")
+    print(f"Summary: {cnt['ok']} OK, {cnt['info']} INFO, {cnt['warn']} WARN, {cnt['err']} ERR  "
+          f"({len(g['nodes'])} nodes, {len(g['edges'])} edges, {len(d['probes'])} probes, {len(d['knobs'])} knob targets)")
+    for x in inv:
+        print(f"  [{x['sev'].upper():4s}] {x['id']:<3} {x['title']}")
+        if x["sev"] in ("warn", "err"):
+            print(f"         {x['desc'][:400]}")
+    if d["findings"]:
+        print(f"Findings ({len(d['findings'])}):")
+        for f in d["findings"]:
+            print(f"  [{f['sev'].upper():4s}] {f['title']}  ({f['ref']})")
     if args.open:
-        url = f"file://{args.out.resolve()}"
+        url = f"file://{out.resolve()}"
         try:
             urllib.request.urlopen("http://127.0.0.1:8787/signal_graph.html", timeout=0.4)
             url = "http://127.0.0.1:8787/signal_graph.html"
         except Exception:
             pass
         subprocess.run(["open", "-a", "Google Chrome", url], check=False)
-
-    return 1 if (args.strict and n_err > 0) else 0
+    return 1 if (args.strict and cnt["err"] > 0) else 0
 
 
 if __name__ == "__main__":
