@@ -12,7 +12,7 @@ Usage:
     python3 tools/brg1_persona.py PERSONA --live --out OUT.json [--scope ...] [--push]
     python3 tools/brg1_persona.py --list
 
-Personas: goldie, dillinja, raykeith, bukem, photek
+Personas: goldie, dillinja, alexreece, raykeith, bukem, photek
 """
 from __future__ import annotations
 
@@ -59,52 +59,63 @@ PERSONAS = {
     "goldie": (
         "Goldie (Metalheadz / Rob Playford)",
         """STUDIO GROUNDING (*Timeless*, *Inner City Life*, *Angel*, *Terminator*, *Kemistry*, Berwick St. Studios):
-- TEMPO: 156-162 BPM (classic mid-90s *Timeless* pocket - deep, spacious, heavy swing).
+- TEMPO: 158-162 BPM (classic mid-90s *Timeless* pocket - deep, spacious, heavy swing).
 - DUB MINIMALISM FIRST (DO NOT CLUTTER!): Classic Metalheadz is built on huge negative space - cavernous emptiness between crisp break chops and one massive slow-moving bass/chord statement. NEVER have all 4 parts playing busy patterns at once!
-- BREAKS & MULTI-BAR AKAI CHOPPING (HIGH VARIATION REQUIRED): Use 2 complementary breaks cycling in `pat_set` (e.g. `[1, 10]` amen + soul pride, or `[4, 10]` apache + soul pride, or `[1, 4]` amen + apache) AND 5-6 contrasting variations in `var_set` (MUST include dramatic rhythmic contrast like `4` no kick/ghost, `6` half-time, `8` shuffle, `9` roll 4, `11` speed roll/stutter so every bar feels hand-chopped on an Akai S1000!). Crisp and upfront (`sends.reverb: 8-18`, `fit: "slice"`, `xfade_ms: 2-4`).
-- BASS (Sparse Monolithic Sub + *Terminator* Reese): Use ONLY a sparse line: `1 one note` (reese - just 2 notes per 2 bars!) or `9 triplet hold` (reese), and include `3` (`drop` - drops bar 2 for dub space!) + `2` (`oct tail`) in `var_set`. Solid clean `sub` (0.85-0.95) under detuned `fatsaw` (count 5-6, spread 45-65 cents), Terminator pitch-glide (`glide: 45-90ms`), slow filter-env attack (`eatt: 100-220ms`), warm `drive: 2.5-4.0`, and slow 2-bar `threecycle-two-bar` breath (`2n`/`1m`/`4n`, sine/triangle).
-- PADS (Sparse Cavernous E-mu Vintage Keys Wash): Use **`16 space`** (only 2 chords per 2 bars!) with `var_set: [3]` (`half` - ONE lone dark minor11 chord every 2 bars ringing out into infinity!). Dark lush `SAW SQR` strings (`drift: 16-24`, `att: 220-420ms`, `sus: 0.65`, `rel: 2400-3500ms`, slow `notch`), washed deep into `lush` reverb (`sends.reverb: 110-124`) + `chorus` (`sends.mod: 70-95`) + subtle `delay` (`30-50`), tucked behind drums (`db: -8..-5`).
-- SFX: **MUTE SFX (`mute: true`)** so the negative space stays hypnotic and uncluttered (do NOT crowd the mix with constant SFX!).
-- MASTER: Warm `tape` glue (`color_amt: 45-65`), moderate `comp: 52-66`, gentle `pump: 22-34`.""",
+- DUAL BREAKS & AKAI CHOPPING (HIGH VARIATION REQUIRED): Anchor Break 1 with `4 terminator` (gen2) or `[1, 10]` amen + soul pride (classic), and layer Break 2 (`parts.layer`) softly with `14 metropolis` or `15 shadow box` (HPF `350-650 Hz`, `tight: 75-90`, subtle stereo spread `break_pan: -12..-6`, `layer_pan: +12..+22`, `layer.db: -6..-4`). Use 5-6 contrasting variations in `var_set` (`4` ghost, `6` half-time, `8` shuffle, `9` roll 4, `11` speed roll). Crisp and upfront (`break sends.reverb: 10-20`, `fit: "slice"`, `xfade_ms: 2-4`).
+- BASS (Sparse Monolithic Sub + *Terminator* Stereo Reese): Use ONLY a sparse line: `1 one note` (reese - just 2 notes per 2 bars!) or `9 triplet hold` (reese), and include `3` (`drop` - drops bar 2 for dub space!) + `2` (`oct tail`) in `var_set`. Solid mono `sub` (`0.85-0.95`) under wide stereo detuned `fatsaw` (`count: 5-6`, `spread: 45-65` cents), Terminator pitch-glide (`glide: 45-90ms`), slow filter-env attack (`eatt: 100-220ms`), warm Mackie `drive: 2.8-4.2`, and slow 2-bar `threecycle-two-bar` breath (`2n`/`1m`/`4n`, sine/triangle).
+- PADS (Sparse Cavernous Stereo E-mu Vintage Keys / JV-1080 Wash): Use **`16 space`** (only 2 chords per 2 bars!) with `var_set: [3]` (`half` - ONE lone dark minor11 chord every 2 bars ringing out into infinity!). Use the `metalheadz` or `jv choir` stereo shimmer voice (or custom dark `SAW SQR` strings: `drift: 14-22`, `att: 200-380ms`, `sus: 0.75-0.85`, `rel: 2200-3400ms`, slow `notch`), washed deep into `lush` reverb (`sends.reverb: 108-122`) + `chorus` (`sends.mod: 65-90`) + subtle `delay` (`35-55`), tucked cleanly (`db: -6..-3`).
+- SFX: **MUTE SFX (`mute: true`)** so the negative space stays hypnotic and uncluttered.
+- MASTER: Warm `tape` glue (`color_amt: 48-65`), moderate `comp: 52-66`, gentle `pump: 22-34`.""",
     ),
     "dillinja": (
         "Dillinja (Valve / Test / Metalheadz)",
         """STUDIO GROUNDING (*The Angels Fell*, *Silver Blade*, *Deadly Deep Subs*, *Hard Noize*, Capone *Friday*, Valve Sound System):
 - TEMPO: 172-175 BPM (punishing Valve club tempo).
-- DUB MINIMALISM FIRST (CRITICAL - DO NOT CLUTTER!): Dillinja's heaviest tracks are shockingly SPARSE - ruthless Valve sound-system minimalism where massive sub-bass and brutal chopped breaks dominate empty dark space. NEVER play a busy bassline + busy snare stabs + constant SFX all at once!
-- BREAKS (E-mu E6400 Heavy Chopping - HIGH VARIATION REQUIRED): Cycle 2 raw heavy breaks in `pat_set` (e.g. `[4, 12]` apache + worm, or `[1, 12]` amen + worm, or `[4, 13]` apache + tighten up) AND 5-6 dramatic variations in `var_set` (e.g. `[3, 5, 6, 9, 10, 11]` mixing kick-3, two-step, half-time/kick-kick, roll 4, half x2, speed roll so EVERY bar hits differently!). Bone-dry upfront (`break sends.reverb: 0-4`, `delay: 0`), pushed hot (`break db: +2..+4`).
-- REDLINING THE MACKIE 1604 DESK & DAT: Push `master.color_type: "sampler"` or `"tape"` (`color_amt: 95-120`, `color_mix: 90-115`), heavy `master.comp: 92-115`, strong beat-keyed `master.pump: 55-78` (`pump_rel: 42-58`), hot `master.level: 105-120`, low EQ boost (`eq_lo: 76-86`).
-- BASS (Monolithic Sparse Valve Sub-to-Saw Weight): Pick a SPARSE, heavy line — **`1 one note`** (`reese` — 2 huge notes per 2 bars!) or **`2 foghorn`** (`foghorn` — 2 massive hits per 2 bars!) — NOT a busy 10-note pattern! Include `3` (`drop` - drops bar 2 for pure dub drop-out!) and `8`/`10` in `var_set`. Edit the MATCHING bass sound slot (`reese` for line 1, `foghorn` for line 2): massive `sub: 0.95-1.0`, extreme `drive: 7.5-9.8`, `fatsaw` or `fatsquare`, dark resonant `cut: 240-380 Hz`, `q: 6.0-9.0`, tight `rel: 14-28ms`, and brutal lurching `threecycle` filter tears (`square`/`sawdown`, `4n -> 16n -> 32n`, `8/4/4`, `global.lfo_oct: 0`).
+- DUB MINIMALISM FIRST (CRITICAL - DO NOT CLUTTER!): Dillinja's heaviest tracks are shockingly SPARSE - ruthless Valve sound-system minimalism where massive sub-bass and brutal chopped breaks dominate empty dark space.
+- DUAL BREAKS (E-mu E6400 Heavy Chopping - HIGH VARIATION REQUIRED): Anchor Break 1 with `5 angels fell` or `6 terrain` (gen2) / `[4, 12]` apache + worm (classic), and slam a tight high-passed Break 2 top-layer (`1 tramen` or `13 samurai`, `layer_hpf_hz: 450-800`, `layer_tight: 65-80`, `break_pan: -8`, `layer_pan: +14`, `layer.db: -5..-2`). Use 5-6 dramatic variations in `var_set` (`[3, 5, 6, 9, 10, 11]`). Bone-dry upfront (`break sends.reverb: 0-6`, `delay: 0`), pushed hot (`break db: +1..+3`).
+- REDLINING THE MACKIE 1604 DESK & AKAI SAMPLER: Push `master.color_type: "sampler"` or `"tape"` (`color_amt: 92-118`, `color_mix: 88-112`), heavy `master.comp: 88-112`, strong beat-keyed `master.pump: 52-74` (`pump_rel: 42-58`), hot `master.level: 104-118`, low EQ boost (`eq_lo: 74-84`).
+- BASS (Monolithic Sparse Valve Sub-to-Saw Weight): Pick a SPARSE, heavy line: **`1 one note`** (`reese` - 2 huge notes per 2 bars!) or **`2 foghorn`** (`foghorn` - 2 massive hits per 2 bars!). Include `3` (`drop` - drops bar 2 for pure dub drop-out!) and `8`/`10` in `var_set`. Edit the MATCHING bass sound slot (`reese` for line 1, `foghorn` for line 2): massive mono `sub: 0.95-1.0`, extreme Mackie `drive: 7.5-9.6`, `fatsaw` or `fatsquare`, dark resonant `cut: 260-420 Hz`, `q: 5.5-8.5`, tight `rel: 16-28ms`, and brutal lurching `threecycle` filter tears (`square`/`sawdown`, `4n -> 16n -> 32n`, `8/4/4`, `global.lfo_oct: 0`).
 - ANTI-LIQUID DUB STINGER PAD (ULTRA-SPARSE!): Use **`16 space`** (ONLY 2 hits per 2 bars!) with **`var_set: [3, 6]`** (`half` / `short` -> ONE lone metallic Blade Runner stinger echoing every 2 bars into dark dub space!), pitched dark (`pad_oct: -2` or `-1`):
-  * Voice: `waves: "SQR SQR"` or `"SIN SQR"`, **HIGH HARD SYNC (`sync: 5.5-7.8`)** for dissonant metallic clang, **EXTREME `drift: 30-40 cents`**, **RAZOR-SHORT (`att: 1ms`, `dec: 45-75ms`, `sus: 0.0`, `rel: 50-85ms`)**, `q: 8-11`, `drive: 8.0-10.0`, fast `RANDOM` or `SQUARE` cutoff LFO.
-  * FX: Throw that single sparse dissonant stab into dark feedback **`delay` (`1/8T` or `1/8D`, `sends.delay: 100-120`, repeats `95-112`, dark tone `42-58`)** + **`chaos echo` or `space echo` (`sends.reverb: 75-100`)** + **`lofi` (`sends.mod: 65-90`)**, tucked at `db: -8..-5` so the echoes haunt the empty dub gaps!
-- SFX: **MUTE SFX (`mute: true`)** (let the lone dissonant delayed metallic stab + cavernous sub + wildly chopped breaks own the space cleanly without cluttered sound-effect spam!).""",
+  * Voice: `waves: "SQR SQR"` or `"SIN SQR"`, **HIGH HARD SYNC (`sync: 5.5-7.6`)** for dissonant metallic clang, **EXTREME `drift: 28-38 cents`**, **RAZOR-SHORT (`att: 1ms`, `dec: 45-75ms`, `sus: 0.0`, `rel: 50-85ms`)**, `q: 7.5-10.5`, `drive: 7.8-9.8`, fast `RANDOM` or `SQUARE` cutoff LFO.
+  * FX: Throw that single sparse dissonant stab into dark feedback **`delay` (`1/8T` or `1/8D`, `sends.delay: 100-120`, repeats `92-108`, dark tone `44-58`)** + **`chaos echo` or `space echo` (`sends.reverb: 75-98`)** + **`lofi` (`sends.mod: 60-85`)**, tucked at `db: -7..-4` so the echoes haunt the empty dub gaps!
+- SFX: **MUTE SFX (`mute: true`)** (let the lone dissonant delayed metallic stab + cavernous sub + wildly chopped breaks own the space cleanly).""",
+    ),
+    "alexreece": (
+        "Alex Reece (Metalheadz / 4th & Broadway)",
+        """STUDIO GROUNDING (*Pulp Fiction*, *The Flow*, *Basic Principles*, *Feel the Sunshine*, *Jazz Master*, Metalheadz / Island):
+- TEMPO: 162-166 BPM (cool, sleek, swaggering two-step jazz-step groove).
+- TWO-STEP MINIMALIST DISCIPLINE: Alex Reece stripped jungle down to razor-clean swing, open space, and infectious groove. Every element breathes: NO chaotic mashup clutter, NO distorted neuro screech, NO siren spam!
+- DUAL BREAKS (*Pulp Fiction* + *The Flow* Stereo Stepper): Pair `10 pulp fiction` on Break 1 (snappy two-step kick/snare pocket, `break_pan: -10`, `break_tight: 95`, bone-dry `sends.reverb: 6-14`) with `9 the flow` on Break 2 (`layer_hpf_hz: 380-550`, `layer_tight: 85-95`, `layer_pan: +18`, `layer.db: -4..-2`) for effortless stereo jazz-ride/shaker shimmer! Keep variations tasteful and groovy (`var_set: [1, 4, 5, 8]` - ghost, no-kick breath, two-step, shuffle).
+- BASS (Deep Round Rolling 808 Sub - *Pulp Fiction* Bounce): Choose a hypnotic, buoyant 808 line: **`4 quarter long`** (`808`) or **`10 dotted 8ths`** (`808`) or **`8 fake triplet`** (`808`), with classy minimal variations (`var_set: [2, 3, 5]` - oct tail, drop, staccato). Edit `bass.808`: warm clean `sine` (`drive: 1.6-2.4`, punchy subtle pitch-drop `pamt: 10-16`, `pdec: 18-28ms`, silky `glide: 18-38ms`, `lfo: "off"`, `global.lfo_oct: 0.0`) - round, musical, booming without buzz.
+- PADS (Cool Jazz-Step Rhodes / Warm Velvet Chords): Choose **`2 i - bVII`** (F min9 -> Eb maj9!) or **`6 bukem`** or **`15 min 6/9`** (`pad_oct: 0`), `var_set: [1, 3, 5]`. Use the warm stereo **`bukem pad`** or **`omni piano`** character (smooth `SAW SAW` or `SQR SAW` Rhodes warmth, low `drive: 1.4-2.2`, gentle shimmer, `sends.delay: 60-85` with wide stereo ping-pong `delay_width: 110-127`, `sends.reverb: 78-98` on `plate` or `hall`, gentle `chorus` `sends.mod: 35-55`, balanced at `db: -5..-2`).
+- SFX: **MUTE SFX (`mute: true`)** (or ultra-subtle `13 vinyl` at `-14 dB`, never harsh horns).
+- MASTER: Clean, punchy, warm analog hi-fi - subtle `tape` glue (`color_amt: 30-46`, `color_mix: 40-58`), light-medium `comp: 44-58`, smooth groove `pump: 24-38`, subtle air (`eq_hi: 66-72`).""",
     ),
     "bukem": (
         "LTJ Bukem (Good Looking Records)",
         """STUDIO GROUNDING (*Atlantis (I Need You)*, *Demon's Theme*, *Horizons*, *Music*, *Logical Progression*):
 - TEMPO: 162-166 BPM (hypnotic, rolling Good Looking pace).
-- BREAKS (Bone-Dry Crisp Akai S1000 Funk Shuffle vs. Wet Cavernous Pads): Choose `1 amen brother` (*Atlantis*!), `5 hot pants`, `10 soul pride`, or `2 funky drummer`, cycling fluid rolling variations (`ghost a4`, `shuffle`, `two-step`). Keep the break **bone-dry and upfront** (`break sends.reverb: 0-12`, `delay: 0-10`) for that signature Good Looking rough-vs-smooth contrast!
+- BREAKS (Bone-Dry Crisp Akai S1000 Funk Shuffle vs. Wet Cavernous Pads): Choose `1 amen brother` (*Atlantis*!), `5 hot pants`, `10 soul pride`, or `2 funky drummer` (classic) / `2 boymerang` + `16 jungle think` (gen2), cycling fluid rolling variations (`ghost`, `shuffle`, `two-step`). Keep the break **bone-dry and upfront** (`break sends.reverb: 0-12`, `delay: 0-10`) for that signature Good Looking rough-vs-smooth contrast!
 - BASS (Hypnotic Floating 808 / Clean Sine Sub): Choose rolling, spacious lines like `4 quarter long` (808), `10 dotted 8ths` (808), `11 footwork` (sub), or `15 roller` (reese made ultra-clean). Pure round `sine` sub (`drive: 1.1-1.8`, subtle `glide: 15-45ms`, `lfo: "off"`, `global.lfo_oct: 0.0`) - NEVER harsh wobble or distortion; the sub glides effortlessly beneath the pads.
-- PADS (STAR OF THE MIX - Roland JV-1080 / Korg Wavestation Jazz Fusion): Choose jazz-harmony patterns: **`6 bukem`** (F min9 -> Db maj9!), `15 min 6/9`, `2 i - bVII`, or `5 fourths` (`pad_oct: 0`). Design glassy Rhodes/bell-pad shimmer: `waves: "SAW SIN"` or `"SIN SQR"`, gentle `sync: 1.4-2.4` (crystalline overtone), low `sub: 0.0-0.2`, `drift: 8-16 cents`, smooth `att: 20-180ms`, `rel: 1400-2600ms`, `drive: 1.1-1.8`, slow `4 BAR` or `2 BAR` `SINE`/`TRI` cutoff LFO (`ldepth: 1.4-2.4`), subtle noise-swept `notch` (`nrate: 0.3-0.7 Hz`), pushed far back in **`hall` or `lush` reverb (`sends.reverb: 95-120`)** + **wide stereo ping-pong `delay` (`delay_width: 127`, `sends.delay: 65-95`)** + gentle `chorus` (`sends.mod: 45-75`).
+- PADS (STAR OF THE MIX - Roland JV-1080 / Korg Wavestation Jazz Fusion): Choose jazz-harmony patterns: **`6 bukem`** (F min9 -> Db maj9!), `15 min 6/9`, `2 i - bVII`, or `5 fourths` (`pad_oct: 0`). Use the stereo **`bukem pad`** or **`jv choir`** voice (or glassy Rhodes/bell-pad shimmer: `waves: "SAW SIN"` or `"SIN SQR"`, gentle `sync: 1.4-2.4`, `drift: 8-16`, `att: 120-200ms`, `rel: 1400-2600ms`, `drive: 1.2-1.8`), pushed far back in **`hall` or `lush` reverb (`sends.reverb: 95-120`)** + **wide stereo ping-pong `delay` (`delay_width: 127`, `sends.delay: 65-95`)** + gentle `chorus` (`sends.mod: 45-75`).
 - SFX (Detroit Techno *Surkit* Bleep / Ambient Ear Candy): Unmute `sfx` softly (`db: -11..-6`) using `11 bleeps` (*Atlantis* Detroit-techno bleep homage!), `16 sonar`, or `13 vinyl` drenched in stereo delay (`sfx_delay_mix: 80-110`) and reverb (`sfx_reverb_mix: 85-115`), sparse variation (`half` or `space`/retrigger).
 - MASTER: Open, spacious, hi-fi dynamics - light `comp: 28-46`, gentle `pump: 10-24`, subtle `tape` warmth (`color_amt: 25-45`, `color_mix: 30-50`), gentle top-end air (`eq_hi: 68-75`).""",
     ),
     "raykeith": (
         "Ray Keith (Dread Recordings)",
-        """STUDIO GROUNDING (*Terrorist*, *Chopper*, *Dark Soldier*, Dread Recordings ragga/jump-up jungle):
-- TEMPO: 168-174 BPM (high-energy dancefloor jungle).
-- BREAKS: `1 amen brother`, `3 think`, `4 apache`, or `6 cold sweat` with lively ragga chops (`two-step`, `roll 4`, `speed roll`, `kick on 3`).
-- BASS (*Terrorist* Reese / Dread 808 Womp): Choose bouncy lines like `6 jump up` (womp), `7 wobble` (wobble), `8 fake triplet` (808), `12 reggaeton` (808), or `16 roller up` (womp). Either punchy pitch-drop 808 subs + rubbery filter-envelope womps (`eamt: 1800-3500`, fast `eatt: 5-35ms`, `edec: 70-160ms`), OR classic Dread reese with bouncy straight-to-triplet `threecycle` skips (`8n`, `8t`, `16t`, `16n`).
-- PADS (Short Dub/Rave Stabs, NOT Liquid Washes): Choose `1 dub offbeat`, `10 3-3-2`, or `14 rave`. Punchy, tight reggae/dub organ or rave stabs (`SAW SQR` or `SQR SAW`, `att: 1-4ms`, `dec: 90-180ms`, `sus: 0.0`, `rel: 80-160ms`, `drive: 3.5-6.0`) thrown into heavy rhythmic `1/8T` or `1/8D` ping-pong dub delay (`sends.delay: 85-115`).
-- SFX (Sound System Culture - UNMUTE!): Unmute `sfx` (`db: -6..-2`) with `1 wheel up`, `2 dub siren`, `9 air horn`, or `12 rewind` with big dub delay (`sfx_delay_mix: 85-115`) and reverb (`sfx_reverb_mix: 65-95`).
-- MASTER: Punchy club weight (`comp: 70-92`, `pump: 40-62`, warm `tape` drive).""",
+        """STUDIO GROUNDING (*Terrorist*, *Chopper*, *Dark Soldier*, *Sing Time*, Dread Recordings ragga/jump-up jungle):
+- TEMPO: 169-174 BPM (high-energy Dread dancefloor jungle).
+- DUAL BREAKS (Raw Dread Ragga Tear-Out): Anchor Break 1 with `3 terrorist` (gen2) or `[1, 3]` amen + think (classic), and stack a chopped Break 2 top-layer (`7 bombscare` or `16 jungle think`, `layer_hpf_hz: 320-520`, `layer_tight: 75-90`, `break_pan: -10`, `layer_pan: +15`, `layer.db: -4..-2`) with lively ragga chops (`var_set: [5, 7, 9, 11]` - two-step, kick on 3, roll 4, speed roll).
+- BASS (*Terrorist* Reese / Dread 808 Womp): Choose bouncy lines like `6 jump up` (womp), `16 roller up` (womp), `8 fake triplet` (808), or `15 roller` (reese). Either punchy pitch-drop 808 subs + rubbery filter-envelope womps (`eamt: 1800-3400`, fast `eatt: 8-35ms`, `edec: 75-150ms`, strong `sub: 0.75-0.9`, Mackie `drive: 4.5-6.5`), OR classic Dread stereo reese with bouncy straight-to-triplet `threecycle` skips (`8n`, `8t`, `16t`, `16n`).
+- PADS (Short Dub/Rave Stabs, NOT Liquid Washes): Choose `1 dub offbeat`, `10 3-3-2`, or `14 rave`. Use punchy **`rave`** or **`omni piano`** reggae/dub organ or rave piano stabs (`SQR SAW` or `SAW SQR`, `att: 1-4ms`, `dec: 90-180ms`, `sus: 0.0`, `rel: 80-160ms`, `drive: 3.2-5.5`) thrown into heavy rhythmic `1/8T` or `1/8D` ping-pong dub delay (`sends.delay: 85-115`).
+- SFX (Sound System Culture - UNMUTE!): Unmute `sfx` (`mute: false`, `db: -7..-3`) with `2 dub siren`, `1 wheel up`, or `9 air horn` (`var_set: [3, 6]` - half/long so it punctuates rather than spams!) with big dub delay (`sfx_delay_mix: 85-115`) and reverb (`sfx_reverb_mix: 65-95`).
+- MASTER: Punchy club weight (`comp: 72-90`, `pump: 42-60`, warm `tape` or `sampler` drive `color_amt: 60-82`).""",
     ),
     "photek": (
         "Photek (Science / Metalheadz)",
         """STUDIO GROUNDING (*Ni Ten Ichi Ryu*, *Seven Samurai*, *Rings Around Saturn*, *UFO*, *The Hidden Camera*):
 - TEMPO: 160-166 BPM (tense, hyper-precise martial-arts groove).
-- BREAKS (Surgical Minimalism): Choose tight, dry funk breaks like `6 cold sweat`, `11 kool is back`, `13 tighten up`, `14 sneakin`, or `16 scorpio` with disciplined, sparse variation cycles (`ghost`, `kick 3`, `less ghost`/`no kick`). Keep drums razor-dry (`sends.reverb: 0-8`).
+- BREAKS (Surgical Minimalism): Choose tight, dry funk breaks like `13 samurai` + `11 breakbeat 6b` (gen2) or `6 cold sweat`, `11 kool is back`, `13 tighten up` (classic) with disciplined, sparse variation cycles (`ghost`, `kick 3`, `less ghost`/`no kick`). Keep drums razor-dry (`sends.reverb: 0-8`).
 - BASS (Austere Focused Sub / Surgical FM): Choose minimal lines like `1 one note`, `5 eighths` (fm), `13 neuro`, or `14 2-step`. Clean focused sub or tight woody 2-op `fmsine` pluck (`harm: 1.5-3.0`, crisp `ienv`, short `idec: 40-120ms`, tight `rel: 10-25ms`, zero mud, restrained `drive: 1.8-3.5`).
 - ANTI-LIQUID PADS (Icy Dark Koto / Metallic Dub Hits): Choose `16 space`, `5 fourths`, or `1 dub offbeat` (`pad_oct: -1` or `0`). Sharp, icy hollow metallic plucks (`waves: "SQR SQR"` or `"SIN SQR"`, `sync: 3.0-6.0`, `att: 1-3ms`, `dec: 60-140ms`, `sus: 0.0`, `rel: 90-220ms`, `notch: 1200-3200 Hz`, `ndepth: 1.8`, `q: 4-8`) echoing into cold `studio M` / `room` / `space echo` + `phaser` (`sends.delay: 80-110`, `sends.reverb: 55-85`, `sends.mod: 45-70`).
 - SFX: Subtle menacing `16 sonar`, `15 ufo`, or `13 vinyl` tucked into negative space (`db: -10..-6`).
@@ -112,9 +123,15 @@ PERSONAS = {
     ),
 }
 
+GEN2_BREAK_NAMES = [
+    "tramen", "boymerang", "terrorist", "terminator", "angels fell", "terrain", "bombscare", "hurt u so",
+    "the flow", "pulp fiction", "breakbeat 6b", "helicopter", "samurai", "metropolis", "shadow box", "jungle think",
+]
+
 # Full firmware catalog passed to personas so they can pick real breaks, basslines, pad patterns, SFX, and FX!
 CATALOG = {
-    "breaks_1_to_16": {str(i + 1): name for i, name in enumerate(brg1.BREAK_NAMES)},
+    "breaks_1_to_16_classic": {str(i + 1): name for i, name in enumerate(brg1.BREAK_NAMES)},
+    "breaks_1_to_16_gen2": {str(i + 1): name for i, name in enumerate(GEN2_BREAK_NAMES)},
     "break_vars_1_to_11": "1..4=ghost/kick tweaks, 5=two-step, 6=half-time/kick-kick, 7=kick on 3, 8=shuffle/half-time, 9=roll 4, 10=half x2/speed roll, 11=speed roll/stutter",
     "bass_lines_1_to_16_with_sound_slot": {
         str(i + 1): f"{name} (uses bass sound '{brg1.BASS_SOUND_NAMES[brg1.BASS_LINE_SOUND[i]]}')"
@@ -122,6 +139,7 @@ CATALOG = {
     },
     "bass_vars_1_to_11": "1=ghost, 2=oct tail, 3=drop, 4=push, 5=staccato, 6=tie/split, 7=fifth, 8=retrigger, 9=turnaround, 10=echo, 11=bounce",
     "pad_patterns_1_to_16": {str(i + 1): name for i, name in enumerate(brg1.PAD_PAT_NAMES)},
+    "pad_sounds_0_to_9": {str(i): name for i, name in enumerate(brg1.PAD_SOUND_NAMES)},
     "pad_vars_1_to_11": "1=offbeat, 2=push, 3=half, 4=echo, 5=legato, 6=short, 7=one a bar, 8..11=octave/inversion moves",
     "sfx_1_to_16": {str(i + 1): name for i, name in enumerate(brg1.SFX_NAMES)},
     "sfx_vars_1_to_11": "1=offbeat, 2=push, 3=half, 4=double, 5=short, 6=long, 7=up, 8=down, 9=flip, 10=stutter, 11=throw",

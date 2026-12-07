@@ -1,0 +1,127 @@
+diff --git a/bsp/chip/usb.c b/bsp/chip/usb.c
+index bdf6769..9134574 100644
+--- a/bsp/chip/usb.c
++++ b/bsp/chip/usb.c
+@@ -200,13 +200,57 @@ static struct {
+ } usb;
+ 
+ #if FELUCCA_OTA
+-/* M-UPGRADE SysEx (ota.c): one received frame at a time (7-bit bytes between
+- * F0 and F7; frames arriving while one is pending are dropped, the host
+- * retries), and a TX ring of SysEx event packets sent before any MIDI. */
+-static uint8_t sx_frame[640];
+-static uint32_t sx_pos;
+-static volatile uint32_t sx_frame_len;
+-static volatile uint8_t sx_ready, sx_collect, sx_busy;
++/* M-UPGRADE SysEx (ota.c): received frames (7-bit bytes between F0 and F7),
++ * queued back to back in an arena of SXA bytes (up to SXF of them), so a burst
++ * from the host (a preset's pieces, 35 ms apart) waits while the main loop is
++ * busy instead of being dropped; a frame that finds no room is still dropped (the
++ * host retries). A frame is contiguous: one that runs off the arena's end moves to
++ * its start if that is free. And a TX ring of SysEx event packets sent before any
++ * MIDI. */
++#ifndef SXA
++#ifdef FELUCCA_LOADER
++#define SXA 640u                                  /* the loader: one frame at a time (its RAM) */
++#define SXF 1u
++#else
++#define SXA 1280u                                 /* one 605-B update frame and more, or five 247-B preset pieces */
++#define SXF 8u
++#endif
++#endif
++static uint8_t sx_arena[SXA];
++static uint16_t sx_offs[SXF], sx_lens[SXF];
++static uint32_t sx_pos, sx_cs, sx_wpos;            /* the frame being written: length, start; the next start */
++static volatile uint32_t sx_fw, sx_fr;            /* frames written (USB side), read (main loop) */
++static volatile uint8_t sx_collect, sx_busy;
++
++static uint32_t sx_limit(void)                    /* the end of the room the frame being written may use */
++{
++    uint32_t old;
++    if (sx_fw == sx_fr)
++        return SXA;                               /* nothing pending: all of it */
++    old = sx_offs[sx_fr % SXF];                   /* the oldest pending frame */
++    if (sx_cs < old || sx_offs[(sx_fw - 1u) % SXF] < old)
++        return old;                               /* wrapped: up to the oldest */
++    return SXA;                                   /* after the pending ones: to the end */
++}
++static void sx_put(uint8_t b)
++{
++    if (sx_cs + sx_pos >= sx_limit()) {
++        uint32_t i, lim;
++        if (sx_cs == 0u || sx_limit() != SXA) {
++            sx_collect = 0;                       /* no room: dropped */
++            return;
++        }
++        lim = sx_fw == sx_fr ? SXA : sx_offs[sx_fr % SXF];
++        if (sx_pos + 1u > lim) {
++            sx_collect = 0;
++            return;
++        }
++        for (i = 0; i < sx_pos; i++)              /* off the end: to the start */
++            sx_arena[i] = sx_arena[sx_cs + i];
++        sx_cs = 0;
++    }
++    sx_arena[sx_cs + sx_pos++] = b;
++}
+ #ifndef SXQ
+ #define SXQ 64u                                   /* a firmware may give it more (a long screen-reader message whole) */
+ #endif
+@@ -918,16 +962,17 @@ static void sysex_byte(uint8_t b)
+         usb.sx_on = 1;
+         usb.sx_len = 0;
+ #if FELUCCA_OTA
+-        sx_collect = !sx_ready;
++        sx_collect = sx_fw - sx_fr < SXF;
+         sx_pos = 0;
++        sx_cs = sx_fw == sx_fr ? 0u : sx_wpos;
+ #endif
+     }
+     if (!usb.sx_on)
+         return;
+ #if FELUCCA_OTA
+     if (sx_collect && b != 0xF0 && b != 0xF7) {
+-        if (sx_pos < sizeof sx_frame)
+-            sx_frame[sx_pos++] = b;
++        if (sx_pos < 640u)
++            sx_put(b);
+         else
+             sx_collect = 0;                             /* too long: not ours */
+     }
+@@ -945,9 +990,11 @@ static void sysex_byte(uint8_t b)
+                  usb.sysex[4] == 0x7F)
+             usb.ota_req = 1;
+         else if (sx_collect && sx_pos) {
+-            sx_frame_len = sx_pos;
++            sx_offs[sx_fw % SXF] = (uint16_t)sx_cs;
++            sx_lens[sx_fw % SXF] = (uint16_t)sx_pos;
++            sx_wpos = sx_cs + sx_pos;
+             RING_PUBLISH();
+-            sx_ready = 1;                               /* main loop: ota_take() / ed_service() */
++            sx_fw++;                                    /* main loop: ota_take() / ed_service() */
+         }
+         sx_collect = 0;
+ #endif
+@@ -1051,17 +1098,17 @@ static int ota_wire_send(const uint8_t *p, uint32_t n)   /* F0..F7 -> USB-MIDI S
+ }
+ static int ota_frame_get(const uint8_t **p, uint32_t *n)
+ {
+-    if (!sx_ready)
++    if (sx_fw == sx_fr)
+         return 0;
+-    RING_PUBLISH();                                     /* read the frame only after the flag */
+-    *p = sx_frame;
+-    *n = sx_frame_len;
++    RING_PUBLISH();                                     /* read the frame only after the count */
++    *p = sx_arena + sx_offs[sx_fr % SXF];
++    *n = sx_lens[sx_fr % SXF];
+     return 1;
+ }
+ static void ota_frame_done(void)
+ {
+     RING_PUBLISH();                                     /* done with the frame before the ISR may refill it */
+-    sx_ready = 0;
++    sx_fr++;
+ }
+ #endif
+ 
