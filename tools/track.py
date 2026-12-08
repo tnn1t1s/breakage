@@ -13,11 +13,19 @@ Each section goes to the unit as a whole preset a moment before its bar line (as
                  "end": bar, "tail": 8.0}                        # where it stops; the seconds the tails ring after
     mix JSON:   {"title", "bpm": 170, "tracks": ["a.json", "b.json", ...]}   # back to back, one tempo
 
+The two LFOs (#17): "lfo.lfo" / "lfo.l" / "lfo.h" / "lfo.s" and "global.lfo_to" / "global.lfo_oct" /
+"global.lfo_base_hz" / "global.lfo_q" / "global.lfo_preset" are LFO 1; "lfo2.*" and "global.lfo2_*" the same of LFO 2
+(a base preset without LFO 2: off, as the firmware loads it). The bass sound's own LFO no longer plays: a track that sets
+bass.<sound>.lfo / l / h / s / ldepth (and no lfo2 path) has it moved to LFO 2 routed to the bass, section by section:
+the sound playing (parts.bass.pat_now, its line_sounds pick or the factory one; or the one sound such a track names),
+its threecycle as LFO 2's (a single rate: three equal sine stages at it), DEPTH = log2(1 + ldepth / cut) octaves.
+
     uv run --with mido --with python-rtmidi --with sounddevice --with soundfile --with numpy \
         python tools/track.py TRACK_OR_MIX.json OUT.wav [--dry]
 """
 import copy
 import json
+import math
 import os
 import re
 import struct
@@ -29,6 +37,57 @@ sys.path.insert(0, HERE)
 import brg1  # noqa: E402
 
 TPB = 96                     # the unit's ticks a bar
+
+# ---- the bass sound's own LFO (gone from the firmware, #17) as LFO 2 on the bass
+BASS_OWN_LFO = ("lfo", "l", "h", "s", "ldepth")
+# the factory sounds' cut, lfo, ldepth (app/bass_data.h BASS_SOUND; every one's l, h, s: 4n 8n 16n, sines, 8 4 4)
+BASS_FACTORY = {"808": (9000.0, "off", 0.0), "reese": (450.0, "2m", 140.0), "foghorn": (260.0, "off", 0.0),
+                "fm": (9000.0, "off", 0.0), "womp": (180.0, "off", 0.0), "wobble": (150.0, "8t", 2200.0),
+                "sub": (9000.0, "off", 0.0), "neuro": (250.0, "16n", 900.0)}
+FACTORY_LINE_SOUND = [1, 2, 0, 0, 3, 4, 5, 0, 1, 0, 7, 5, 7, 7, 1, 4]   # app/bass_data.h BASS_LINE_SOUND
+LFO1_DEFAULT_GLOBAL = {"lfo_preset": 0, "lfo_to": "bass", "lfo_oct": 0.0, "lfo_base_hz": 400.0, "lfo_q": 4.0}
+
+
+def bass_lfo_paths(t, rel):
+    """the bass sounds whose own LFO a track sets (its set, sections, imports); and whether it sets LFO 2 itself"""
+    keys = list(t.get("set", {})) + [k for _, _, ch in t["sections"] for k in ch]
+    snds = {k.split(".")[1] for k in keys if re.fullmatch(r"bass\.[^.]+\.(" + "|".join(BASS_OWN_LFO) + ")", k)}
+    for src, path in t.get("import", []):
+        sir = brg1.decode(bytes.fromhex(load_preset(src, rel)["blob"]))
+        ks = path.split(".")
+        if ks[0] == "bass":
+            for sn, sd in (sir.get("bass") or {}).items():
+                if (len(ks) == 1 or ks[1] == sn) and sd.get("lfo", "off") != "off" and sd.get("ldepth", 0.0) > 0.0:
+                    snds.add(sn)
+    own2 = any(k.startswith("lfo2.") or k.startswith("global.lfo2_") for k in keys)
+    return snds, own2
+
+
+def bass_lfo_to_lfo2(ir, snds):
+    """LFO 2 from the bass sound playing's own LFO (in place)"""
+    g, pb = ir["global"], ir["parts"]["bass"]
+    if len(snds) == 1:
+        sn = next(iter(snds))
+    else:
+        now = pb.get("pat_now", 0)
+        ls = pb.get("line_sounds") or [None] * 16
+        sn = (ls[now - 1] or brg1.BASS_SOUND_NAMES[FACTORY_LINE_SOUND[now - 1]]) if 1 <= now <= 16 else None
+    if sn not in snds:
+        g["lfo2_oct"] = 0.0
+        return
+    cut0, lfo0, ld0 = BASS_FACTORY[sn]
+    sd = (ir.get("bass") or {}).get(sn, {})
+    cut, lfo, ldepth = float(sd.get("cut", cut0)), sd.get("lfo", lfo0), float(sd.get("ldepth", ld0))
+    l, h, st = sd.get("l", ["4n", "8n", "16n"]), sd.get("h", ["sine"] * 3), sd.get("s", [8, 4, 4])
+    if lfo == "off" or ldepth <= 0.0 or cut <= 0.0:
+        g["lfo2_oct"] = 0.0
+        return
+    if lfo in brg1.PERIOD_16THS:                  # a single rate: three equal sine stages at it
+        ir["lfo2"].update({"lfo": "threecycle", "l": [lfo] * 3, "h": ["sine"] * 3, "s": [8, 4, 4]})
+    else:
+        ir["lfo2"].update({"lfo": lfo, "l": list(l), "h": list(h), "s": list(st)})
+    g["lfo2_to"], g["lfo2_preset"] = "bass", -1
+    g["lfo2_oct"] = round(min(6.0, math.log2(1.0 + ldepth / cut)), 3)
 
 
 def load_preset(base, rel):
@@ -73,6 +132,17 @@ def track_sections(path, bpm=None, bar0=0):
     g = ir.setdefault("global", {})               # the delays' low cut (older presets: the firmware's ~150 Hz)
     g.setdefault("delay_lowcut", 43)
     g.setdefault("sfx_delay_lowcut", 43)
+    for k, v in {**LFO1_DEFAULT_GLOBAL, **brg1.LFO2_DEFAULT_GLOBAL}.items():   # both LFOs' paths always there to set
+        g.setdefault(k, v)
+    for key in ("lfo", "lfo2"):
+        d = ir.setdefault(key, {})
+        for k, v in brg1.LFO2_DEFAULT.items():
+            d.setdefault(k, copy.deepcopy(v))
+    snds, own2 = bass_lfo_paths(t, rel)
+    move = bool(snds) and not own2               # (a track that sets LFO 2 itself: its own, no move)
+    if snds:
+        print(f"  {t['title']}: the bass sound LFO ({', '.join(sorted(snds))}) "
+              + ("-> LFO 2 on the bass" if move else "ignored (the track sets LFO 2 itself)"), file=sys.stderr)
     for src, path in t.get("import", []):         # a whole block from another preset, under the base's own fields
         sir = brg1.decode(bytes.fromhex(load_preset(src, rel)["blob"]))
         keys = path.split(".")
@@ -88,6 +158,8 @@ def track_sections(path, bpm=None, bar0=0):
         for k, v in ch.items():
             put(ir, k, v)
         put(ir, "global.bpm", bpm or t["bpm"])
+        if move:
+            bass_lfo_to_lfo2(ir, snds)
         blob = brg1.encode(ir)
         assert brg1.decode(blob)["parts"]["break"] is not None
         out.append((bar0 + bar, f"{t['title']}: {name}", blob))

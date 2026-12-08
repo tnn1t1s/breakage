@@ -1,0 +1,34 @@
+# Two LFOs (#17): a SEL tap on the LFO pages switches LFO 1 / LFO 2, each its own route; LFO 2 kept in the flash
+wait 300
+tap PLAY
+wait 300
+tap LFO
+wait 100
+expect page 31
+expect lfocur 0
+expect lfoto 0
+tap SEL
+wait 100
+expect lfocur 1
+turn K1 4
+turn K2 20
+turn ALGO 2
+turn K2 3
+wait 200
+expect lfoto 4
+tap PLAY
+wait 4500
+expect presetkept 1
+turn ALGO -2
+turn K1 -4
+wait 100
+expect lfoto 0
+reboot
+wait 500
+expect lfocur 1
+expect lfoto 4
+shot lfo2_kept.png
+tap SEL
+wait 100
+expect lfocur 0
+expect lfoto 0

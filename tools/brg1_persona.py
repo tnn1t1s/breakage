@@ -160,8 +160,8 @@ You are given:
 
 CRITICAL HARDWARE RULES:
 1. BASS SOUND SLOT MATCHING: Each bassline 1..16 plays a specific bass sound slot (shown in CATALOG.bass_lines_1_to_16_with_sound_slot). If you change `parts.bass.pat_set` / `pat_now`, you MUST edit the matching `bass.<sound>` slot (e.g., if `pat_set=[1]` ("one note"), edit `bass.reese`; if `pat_set=[13]` ("neuro"), edit `bass.neuro`; if `pat_set=[4]` ("quarter long"), edit `bass.808`)! Also set `pat_now` to the first key in `pat_set` and `var_now` to 0 or the first key in `var_set`.
-2. GLOBAL LFO vs BASS LFO INTERACTION: `global.lfo_to="bass"` with `global.lfo_oct > 0` MULTIPLIES the bass cutoff on top of `bass.<sound>.lfo`. Never blindly stack two heavy wobbles: either set `global.lfo_oct=0` when designing `bass.<sound>.lfo`, OR use `global.lfo` (with `bass.<sound>.lfo="off"`), OR route `global.lfo_to="break"`.
-3. THREECYCLE LOOP-LOCK RULE (applies to BOTH `lfo` and `bass.<sound>` whenever `lfo` is "threecycle" or "threecycle-two-bar"):
+2. TWO GLOBAL LFOs, NO BASS-SOUND LFO: the bass sound's own `bass.<sound>.lfo/ldepth/l/h/s` no longer play. Wobble the bass with `lfo` (LFO 1: `global.lfo_to/lfo_oct/...`) or `lfo2` (LFO 2: `global.lfo2_to/lfo2_oct/...`) routed to "bass". Both may route to the same target and their octaves ADD: never blindly stack two heavy wobbles; a common split is LFO 1 on the pads or a break and LFO 2 on the bass.
+3. THREECYCLE LOOP-LOCK RULE (applies to BOTH `lfo` and `lfo2` whenever `lfo` is "threecycle" or "threecycle-two-bar"):
    Period in 16ths: 2m=32, 1m=16, 2n=8, 4n=4, 8n=2, 8t=4/3, 16n=1, 16t=2/3, 32n=0.5.
    Each stage length s[k] (after proportional scaling to 32 for `threecycle-two-bar`) MUST equal a whole number of cycles >= 1 (so `8t` needs a multiple of 4, `16t` needs a multiple of 2). For `threecycle`, `s[0]+s[1]+s[2]` MUST divide 32 (8, 16, or 32).
 4. BE BOLD AND COMMITTED TO YOUR STUDIO SOUND: Do NOT make generic safe liquid DnB unless you are LTJ Bukem! Pick the exact break, BPM, bassline, pad sound design (lush orchestral vs. razor-short hard-sync dissonant stingers vs. icy metallic dub hits), SFX punctuation, FX bus, and master color/comp/pump that unmistakably sound like your real records.
@@ -193,14 +193,11 @@ def chat_brg1(msgs, model, url=None, temperature=0.9, timeout=180, max_tokens=50
 def validate_patch_lfo(ir: dict) -> list[str]:
     probs = []
     g = ir.get("global") or {}
-    if g.get("lfo_oct", 0) > 0:
-        c = brg1.three_check(ir.get("lfo") or {})
-        if c and c["problems"]:
-            probs.extend(f"global lfo: {p}" for p in c["problems"])
-    for sname, sd in (ir.get("bass") or {}).items():
-        c = brg1.three_check(sd)
-        if c and c["problems"]:
-            probs.extend(f"bass.{sname}: {p}" for p in c["problems"])
+    for key in ("lfo", "lfo2"):
+        if g.get(f"{key}_oct", 0) > 0:
+            c = brg1.three_check(ir.get(key) or {})
+            if c and c["problems"]:
+                probs.extend(f"global {key}: {p}" for p in c["problems"])
     return probs
 
 

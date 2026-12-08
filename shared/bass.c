@@ -138,6 +138,7 @@ static float osc(int w, float *ph, float inc)
 float lfo_shape(int h, float f, float depth)
 {
     float w;
+    if (h == BASS_W_FLAT) return 0.0f;
     f = wrap1(f);
     switch (h) {
     case BASS_W_TRI: w = f < 0.25f ? 4.0f * f : f < 0.75f ? 2.0f - 4.0f * f : 4.0f * f - 4.0f; break;
@@ -148,7 +149,7 @@ float lfo_shape(int h, float f, float depth)
     return depth * (h == BASS_W_SAWDOWN ? 1.0f - w : 1.0f + w) * 0.5f;
 }
 /* threecycle's stage lengths in 16ths (the simulator's lens(): a span stretches them to fill 32, 64, 128, 256 or 512) */
-void lens(const bass_sound_t *p, int L[3])
+void lens(const lfo_cyc_t *p, int L[3])
 {
     int i, a, b, tot, n;
     for (i = 0; i < 3; i++) L[i] = p->s[i] ? p->s[i] : 1;
@@ -162,7 +163,7 @@ void lens(const bass_sound_t *p, int L[3])
     if (b < 1) b = 1;
     L[0] = a, L[1] = b, L[2] = n - a - b;
 }
-int stage_at(const bass_sound_t *p, int32_t s16)
+int stage_at(const lfo_cyc_t *p, int32_t s16)
 {
     int L[3], tot, q;
     lens(p, L);
@@ -170,20 +171,6 @@ int stage_at(const bass_sound_t *p, int32_t s16)
     q = (int)(((s16 % tot) + tot) % tot);
     return q < L[0] ? 0 : q < L[0] + L[1] ? 1 : 2;
 }
-float bass_lfo(const bass_t *v)
-{
-    const bass_sound_t *p = &v->p;
-    float y = 0.0f;
-    int k;
-    if (p->lfo == BASS_LFO_OFF || p->ldepth <= 0.0f) return 0.0f;
-    if (!BASS_IS_THREE(p->lfo)) return lfo_shape(BASS_W_SINE, v->pos16 * B_INV_PERIOD[p->lfo < BASS_NLFO ? p->lfo : BASS_4N], p->ldepth);
-    for (k = 0; k < 3; k++)
-        if (v->three[k] > 1e-4f)
-            y += v->three[k] * lfo_shape(p->h[k], v->pos16 * B_INV_PERIOD[BASS_IS_RATE(p->l[k]) ? p->l[k] : BASS_4N],
-                                         p->ldepth);
-    return y;
-}
-
 /* RMS-calibrated fat-stack scaling (~0.82 / sqrt(N)) so multi-voice Reeses hit filter & drive with full authority */
 static const float FAT_GAIN[BASS_FAT] = {
     0.8200f, 0.5798f, 0.4734f, 0.4100f, 0.3667f, 0.3348f, 0.3099f, 0.2899f
@@ -270,8 +257,8 @@ void bass_set(bass_t *v, const bass_sound_t *s)
 /* the knobs' settings into the sound playing, now (bass_set's copy waits for the next 16th: a turn would step) */
 static void live1(bass_sound_t *p, const bass_sound_t *s)
 {
-    p->cut = s->cut; p->q = s->q; p->eamt = s->eamt; p->edec = s->edec; p->lfo = s->lfo; p->ldepth = s->ldepth;
-    p->drive = s->drive; p->sub = s->sub; p->glide = s->glide;
+    p->cut = s->cut; p->q = s->q; p->eamt = s->eamt; p->edec = s->edec;
+    p->drive = s->drive; p->sub = s->sub; p->glide = s->glide; p->rel = s->rel;
 }
 void bass_live(bass_t *v, const bass_sound_t *s)
 {
@@ -327,6 +314,7 @@ void bass_clock(bass_t *v, int32_t tick, float frac, float samples_per_tick)
 {
     int32_t s16;
     uint32_t i;
+    (void)frac;                                   /* (the clock's fraction: the sound's own LFO's, gone since #17) */
     if (tick < 0) {
         if (v->last16 >= 0 && v->playing) {
             env_release(&v->amp, v->p.rel * 0.001f);
@@ -336,13 +324,10 @@ void bass_clock(bass_t *v, int32_t tick, float frac, float samples_per_tick)
         v->last16 = -1;
         return;
     }
-    v->pos16 = ((float)tick + frac) * (1.0f / 6.0f);
     s16 = tick / 6;
     if (s16 == v->last16) return;
     v->last16 = s16;
     if (v->pending) take(v);
-    if (BASS_IS_THREE(v->p.lfo))                  /* the stage playing: its LFO in, the others out (bass_tick, 1 ms) */
-        v->three_k = (uint8_t)stage_at(&v->p, s16);
     for (i = 0; i < v->nline; i++) {
         const bass_note_t *n = &v->line[i];
         if (n->step == (uint8_t)(s16 & 31)) {
@@ -386,8 +371,7 @@ float bass_tick(bass_t *v)
     }
     /* high-pass, then the filter: cutoff + envelope + LFO, retuned every sample (Web Audio's are a-rate) */
     x = fx_svf_hp(&v->hpf, x);
-    for (i = 0; i < 3; i++) v->three[i] += ((i == v->three_k && BASS_IS_THREE(p->lfo) ? 1.0f : 0.0f) - v->three[i]) * v->tc1ms;
-    cut = (p->cut + env_tick(&v->fenv) * p->eamt + bass_lfo(v)) * v->xmul;
+    cut = (p->cut + env_tick(&v->fenv) * p->eamt) * v->xmul;
     fx_svf_set_r(&v->flt, cut, v->inv_q);
     x = p->ftype == BASS_LP ? fx_svf_lp(&v->flt, x) : fx_svf_bp(&v->flt, x) * v->flt.r;   /* Web Audio's band-pass: 0 dB peak */
     x = (bass_tanhf(v->drv.k * x + v->drv_bias) - v->drv_bias0) * v->drv.norm;
@@ -455,27 +439,12 @@ static void bass_sub(bass_t *v, float *out_l, float *out_r, uint32_t m)
     } else {
         f_avg = v->f;
     }
-    if (BASS_IS_THREE(p->lfo)) {
-        float k3 = 1.0f - (1.0f - v->tc1ms) * (1.0f - v->tc1ms);
-        k3 = 1.0f - (1.0f - k3) * (1.0f - k3);
-        if (m == 16u) {
-            float r = 1.0f - k3;
-            r *= r; r *= r;
-            k3 = 1.0f - r;
-            for (i = 0; i < 3; i++)
-                v->three[i] += ((i == v->three_k ? 1.0f : 0.0f) - v->three[i]) * k3;
-        } else {
-            for (j = 0; j < m; j++)
-                for (i = 0; i < 3; i++)
-                    v->three[i] += ((i == v->three_k ? 1.0f : 0.0f) - v->three[i]) * v->tc1ms;
-        }
-    }
     {
         float inc = f_avg * (1.0f / FX_FS);
         float fe0 = v->fenv.v;
         float fe1 = env_advance(&v->fenv, m);
         float fe = 0.5f * (fe0 + fe1);
-        float cut = (p->cut + fe * p->eamt + bass_lfo(v)) * v->xmul;
+        float cut = (p->cut + fe * p->eamt) * v->xmul;
         const int do_fat_s = (out_r != 0 && (p->osc == BASS_FATSAW || p->osc == BASS_FATSQUARE) &&
                               p->count >= 2 && p->spread > 0.0f);
         const int do_fm_s = (out_r != 0 && (p->osc == BASS_FMSINE || p->osc == BASS_FMSQUARE));

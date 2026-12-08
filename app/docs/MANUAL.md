@@ -1,7 +1,7 @@
 # BREAKAGE
 
 Breakage is free firmware for the M-VAVE FM-1. It turns the FM-1 into a four-part jungle groovebox: two breaks,
-a bass line, SFX and pads, all locked to one clock, with a mixer, effects and an LFO. It is released under the
+a bass line, SFX and pads, all locked to one clock, with a mixer, effects and two LFOs. It is released under the
 MPL-2.0 licence.
 
 ---
@@ -39,8 +39,8 @@ There are five parts, each with its own keys and its own strip on the mixer:
 | Pads | 16 two-bar chord patterns (dub offbeat, bukem, rave and more), with variations. |
 
 The parts feed a delay, a reverb and a mod effect (chorus, phaser or lofi), then a master section with a
-compressor, a pump, tone controls and a limiter. One LFO, locked to the clock, can sweep a filter on the bass or on
-the breaks.
+compressor, a pump, tone controls and a limiter. Two LFOs, locked to the clock, can sweep a filter on the bass, the
+pads or the breaks.
 
 Breakage keeps your settings by itself, and has 8 scene slots for whole setups you can load on the bar.
 
@@ -113,7 +113,7 @@ K1 to K4 do on the page showing.
 | MASTER | The volume. |
 | SELECT | The next or previous section, in a ring: home, Break 1, Break 2, Bass, SFX, Pads, Mix, FX, LFO, GLO. |
 | ALGORITHM | The pages within the section, round and back to its first page. |
-| PRESET | On home: picks a scene slot. In Bass: the sound of the line playing. In Pads: the pad sound. In LFO: an LFO preset. On FX and REVERB: the reverb type. On MOD: chorus, phaser or lofi. On TONE: the colour type. |
+| PRESET | On home: picks a scene slot. In Bass: the sound of the line playing. In Pads: the pad sound. In LFO: the preset of the LFO on screen (hold SEL). On FX and REVERB: the reverb type. On MOD: chorus, phaser or lofi. On TONE: the colour type. |
 | EDIT | The parts in turn: Break 1, Break 2, Bass, SFX, Pads, Mix, then Break 1 again. From any other page it opens Break 1. |
 | ARP | Break 2. Press again for home. |
 | FX, LFO, GLO | Open that section. Press again for home. |
@@ -152,7 +152,7 @@ other pages. Levels run from -30 dB to +6 dB; turn below -30 dB for OFF. Sends a
 
 The top line shows the tempo, INT or SYNC, and the bar and beat. Under it, Break 1's name and waveform, with the
 slice playing lit. A badge on the right shows, in this order of priority: the break coming in next, the break on
-Break 2, where the LFO is routed, the variation playing, or SLICE.
+Break 2, where the LFO is routed (LFO 1's, or LFO 2's when LFO 1 is off), the variation playing, or SLICE.
 
 The five tiles are B1, B2, BAS, SFX and PAD, in the mixer's order. Each shows a level meter, the pattern playing
 (P and its number, with + when several keys are set) and a dot when a variation plays. A tile shows REST when no
@@ -229,7 +229,11 @@ The view, BASS LINE, shows the line's steps. Its knobs work the BASS FILTER page
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | BASS FILTER | CUT, 40 Hz to 9 kHz | REZ, 0.5 to 12 | ENV, -2000 to +4000 Hz | DECAY, 5 to 1500 ms |
-| BASS MOTION | LFO, OFF or 2 BAR to 1/32, 3CYCLE, 3CYC 2B | DEPTH, 0 to 4000 Hz | DRIVE, 1 to 10 | SUB, 0 to 100 |
+| BASS MOTION | GLIDE, 0 to 500 ms | RELEASE, 5 to 2000 ms | DRIVE, 1 to 10 | SUB, 0 to 100 |
+
+The bass sound has no LFO of its own: to move its filter, route LFO 1 or LFO 2 to BASS. BASS MOTION shows the
+glide (how a note slides up from the one before) above the release (how the note falls away), and the drive's
+curve with the sub beside them.
 
 OCT- and OCT+ move the bass line an octave, from -1 to +1.
 
@@ -336,24 +340,35 @@ WIDTH). The reverb and mod knobs run from 0 to 100.
 
 ![The LFO OUT page on the slow riser preset: ROUTE BRK 1, DEPTH 2.0 OCT, CUT 283, REZ 5.0](../img/lfo.png "LFO OUT")
 
-One LFO in three stages, locked to the clock. Each stage has its own rate, shape and length. LFO opens it; the
-view shows the cycle and where it is now, and its knobs work LFO OUT. PRESET picks one of 10 presets: speed up,
-speed up 2, slow riser, faster still, slow down, wub to trip, triplet roll, neuro switch, end fill and half-time.
+Two LFOs, LFO 1 and LFO 2, the same as each other. Each is three stages locked to the clock, each stage with its own
+rate, shape and length, and each LFO has its own ROUTE, DEPTH, CUT, REZ and preset. LFO opens the section; the view
+shows the cycle and where it is now, and its knobs work the OUT page.
+
+Tap SEL to switch between LFO 1 and LFO 2. The page title starts with the one you are editing (LFO 1, LFO 1 OUT,
+LFO 1 STAGE 1, and so on), the line under it reads LFO 1 TO BASS or LFO 2 TO BRK 1, and SEL stays lit while LFO 2 is
+on screen. Hold SEL and turn PRESET to pick one of 10 presets for the LFO on screen: speed up, speed up 2, slow
+riser, faster still, slow down, wub to trip, triplet roll, neuro switch, end fill and half-time.
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| LFO OUT | ROUTE: BASS, BRK 1, BRK 2 or DRUMS (both breaks) | DEPTH, OFF to 6 octaves | CUT, 40 Hz to 9 kHz | REZ, up to 12 |
-| STAGE 1, 2, 3 | RATE, 2 BAR to 1/32 | SHAPE: sine, tri, square, saw up, saw down | LENGTH, 1 to 32 sixteenths | SPAN: AS SET or 2 BARS |
+| LFO 1 OUT, LFO 2 OUT | ROUTE: BASS, BRK 1, BRK 2, DRUMS (both breaks) or PADS | DEPTH, OFF to 6 octaves | CUT, 40 Hz to 9 kHz | REZ, up to 12 |
+| STAGE 1, 2, 3 | RATE, 8 BAR to 1/32 | SHAPE: sine, tri, square, saw up, saw down, flat | LENGTH, 1 to 128 sixteenths | SPAN: AS SET, 2, 4, 8, 16 or 32 BARS |
 
-On the bass, the LFO moves the bass sound's own filter, and CUT and REZ are that sound's. On a break, it moves a
-low-pass filter of its own, from CUT up DEPTH octaves. With DEPTH OFF, that filter stays at CUT and REZ.
+On the bass, an LFO moves the bass sound's filter, and CUT and REZ are that sound's. On the pads, it moves the
+pads' filter. On a break, it moves a low-pass filter of its own, from CUT up DEPTH octaves. With DEPTH OFF, that
+filter stays at CUT and REZ.
+
+Both LFOs can go to the same place: their movements add, in octaves. Two LFOs of 1 octave each on the bass open its
+filter up to 2 octaves when both are at the top. When both are routed to the same break, its low-pass uses the CUT
+and REZ of LFO 1; LFO 2's CUT and REZ apply only where LFO 2 is the one routed there. A common split is LFO 1 on the
+pads or a break and LFO 2 on the bass.
 
 ### Scenes
 
 ![The scenes page: slot 3 just stored, slots 1 to 8 below](../img/scenes.png "The scenes page (PRESET)")
 
 Eight slots, each holding a whole setup: every part's keys, levels, sends and mutes, the sounds as you edited
-them, the effects, the master, the LFO, the break settings and the tempo. The break bank is not part of a scene.
+them, the effects, the master, both LFOs, the break settings and the tempo. The break bank is not part of a scene.
 
 SAVE opens the page, titled PRESET. Press SAVE again, HOME or another section's button to go back.
 

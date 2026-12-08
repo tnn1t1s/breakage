@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""BRG1 canonical IR codec for Breakage: lossless binary <-> readable JSON across all 8 firmware blocks.
+"""BRG1 canonical IR codec for Breakage: lossless binary <-> readable JSON across all 9 firmware blocks.
 
 Mirrors app/app.c (PRE_MAGIC "BRG1", PB_*, PG_*, PP_*, F_BASS, F_PAD, F_SFX) and shared/loomfx/loomfx.h
 (MS_*, FXT_*, RV_*) so tools and AI personas read/write the exact representation the FM-1 stores and loads.
@@ -22,7 +22,9 @@ PRE_MAGIC = b"BRG1"
 PRE_MAX = 4096
 
 # Top-level BRG1 block IDs (app/app.c)
-PB_GLOBAL, PB_PART, PB_FX, PB_MASTER, PB_BASS, PB_LFO, PB_PAD, PB_SFX = range(8)
+PB_GLOBAL, PB_PART, PB_FX, PB_MASTER, PB_BASS, PB_LFO, PB_PAD, PB_SFX, PB_LFO2 = range(9)
+# PB_LFO2 (#17): LFO 2's threecycle, as PB_LFO's (IR "lfo2"); its route, depth, CUT, REZ, preset are the global lfo2_*
+# fields. A preset without them loads with LFO 2 off (depth 0). An earlier firmware passes the block over.
 
 # PB_GLOBAL field definitions: (id, name, fmt, lo, hi, enum_list_or_None)
 GLOBAL_FIELDS = [
@@ -64,7 +66,17 @@ GLOBAL_FIELDS = [
     (35, "layer_xfade_ms",   "i8",  0,    20,     None),
     (36, "delay_lowcut",     "u8",  0,    127,    None),   # the delay's low cut: 20 Hz x 2^(v x 8.64/127); 43 ~150 Hz
     (37, "sfx_delay_lowcut", "u8",  0,    127,    None),   # the SFX channel's delay, the same
+    (38, "lfo2_preset",      "i8",  -1,   9,      None),   # LFO 2 (#17), as lfo_* (absent: off, to the bass)
+    (39, "lfo2_to",          "u8",  0,    4,      ["bass", "break", "brk2", "drums", "pads"]),
+    (40, "lfo2_oct",         "f32", 0.0,  6.0,    None),
+    (41, "lfo2_base_hz",     "f32", 20.0, 12000.0, None),
+    (42, "lfo2_q",           "f32", 0.0,  12.0,   None),
 ]
+LFO_GLOBALS = ("lfo_to", "lfo_oct", "lfo_base_hz", "lfo_q", "lfo_preset",
+               "lfo2_to", "lfo2_oct", "lfo2_base_hz", "lfo2_q", "lfo2_preset")
+# LFO 2 as the firmware starts it (and loads a preset without it)
+LFO2_DEFAULT_GLOBAL = {"lfo2_preset": 0, "lfo2_to": "bass", "lfo2_oct": 0.0, "lfo2_base_hz": 400.0, "lfo2_q": 4.0}
+LFO2_DEFAULT = {"lfo": "threecycle", "l": ["4n", "8n", "16n"], "h": ["sine", "sine", "sine"], "s": [8, 4, 4]}
 GLOBAL_BY_ID = {f[0]: f for f in GLOBAL_FIELDS}
 GLOBAL_BY_NAME = {f[1]: f for f in GLOBAL_FIELDS}
 
@@ -131,7 +143,7 @@ BASS_LFO = ["off", "2m", "1m", "2n", "4n", "8n", "8t", "16n", "16t", "32n", "thr
 THREE_SPANS = {"threecycle-two-bar": 32, "threecycle-4-bar": 64, "threecycle-8-bar": 128, "threecycle-16-bar": 256,
                "threecycle-32-bar": 512}   # (the stages stretched to fill this many 16ths)
 BASS_RATES = ["2m", "1m", "2n", "4n", "8n", "8t", "16n", "16t", "32n", "4m", "8m"]   # (4m, 8m: stage rates only)
-BASS_WAVES = ["sine", "triangle", "square", "sawup", "sawdown"]
+BASS_WAVES = ["sine", "triangle", "square", "sawup", "sawdown", "flat"]
 PERIOD_16THS = {"8m": 128.0, "4m": 64.0, "2m": 32.0, "1m": 16.0, "2n": 8.0, "4n": 4.0, "8n": 2.0, "8t": 4.0 / 3.0, "16n": 1.0, "16t": 2.0 / 3.0, "32n": 0.5}
 
 STAB_WAVES = ["SAW SAW", "SAW SQR", "SQR SAW", "SQR SQR", "SAW SIN", "SIN SQR"]
@@ -165,7 +177,7 @@ F_BASS = [
     (19, "lfo",    "u8",  0,     15,     BASS_LFO),   # off, a rate, threecycle, a threecycle span (not 4m/8m)
     (20, "ldepth", "f32", 0.0,   4000.0, None),
     (21, "l",      "u8x3", 1,    17,     BASS_LFO),   # BASS_2M(1)..BASS_32N(9), BASS_4M(16), BASS_8M(17)
-    (22, "h",      "u8x3", 0,    4,      BASS_WAVES),
+    (22, "h",      "u8x3", 0,    5,      BASS_WAVES),
     (23, "s",      "u8x3", 1,    128,    None),
     (24, "drive",  "f32", 1.0,   10.0,   None),
     (25, "att",    "f32", 1.0,   100.0,  None),
@@ -311,6 +323,7 @@ def decode(blob: bytes) -> dict:
         "master": {},
         "bass": {},
         "lfo": {},
+        "lfo2": {},
         "pad": {},
         "sfx": {},
     }
@@ -365,10 +378,10 @@ def decode(blob: bytes) -> dict:
             sname = BASS_SOUND_NAMES[inst]
             _, fname, kind, _, _, enum = F_BASS[f]
             ir["bass"].setdefault(sname, {})[fname] = _decode_val(kind, raw, enum)
-        elif blk == PB_LFO and f < len(F_BASS):
+        elif blk in (PB_LFO, PB_LFO2) and f < len(F_BASS):
             _, fname, kind, _, _, enum = F_BASS[f]
             if fname in ("lfo", "l", "h", "s"):
-                ir["lfo"][fname] = _decode_val(kind, raw, enum)
+                ir["lfo" if blk == PB_LFO else "lfo2"][fname] = _decode_val(kind, raw, enum)
         elif blk == PB_PAD and f < len(F_PAD):
             _, fname, kind, _, _, enum = F_PAD[f]
             ir["pad"][fname] = _decode_val(kind, raw, enum)
@@ -473,11 +486,12 @@ def encode(ir: dict) -> bytes:
             if fname in sd:
                 emit(PB_BASS, sidx, fid, _encode_val(kind, sd[fname], lo, hi, enum))
 
-    # 6. PB_LFO (global threecycle glfo: only lfo/l/h/s are used by the firmware)
-    lfo = ir.get("lfo") or {}
-    for fid, fname, kind, lo, hi, enum in F_BASS:
-        if fname in ("lfo", "l", "h", "s") and fname in lfo:
-            emit(PB_LFO, 0, fid, _encode_val(kind, lfo[fname], lo, hi, enum))
+    # 6. PB_LFO, PB_LFO2 (LFO 1 and LFO 2's threecycles: only lfo/l/h/s are used by the firmware)
+    for blk, key in ((PB_LFO, "lfo"), (PB_LFO2, "lfo2")):
+        lfo = ir.get(key) or {}
+        for fid, fname, kind, lo, hi, enum in F_BASS:
+            if fname in ("lfo", "l", "h", "s") and fname in lfo:
+                emit(blk, 0, fid, _encode_val(kind, lfo[fname], lo, hi, enum))
 
     # 7. PB_PAD
     pad = ir.get("pad") or {}
@@ -559,6 +573,7 @@ def summarize_context(ir: dict) -> dict:
         "pad_sound": pad_snd,
         "sfx_active": names_for((parts.get("sfx") or {}).get("pat_set"), SFX_NAMES),
         "lfo_route": f"{g.get('lfo_to', 'bass')} ({g.get('lfo_oct', 0):.1f} oct)",
+        "lfo2_route": f"{g.get('lfo2_to', 'bass')} ({g.get('lfo2_oct', 0):.1f} oct)",
     }
 
 
@@ -576,11 +591,15 @@ def schema_for_scope(scope: str = "full") -> dict:
         return out
 
     all_s = {
-        "bass": {"note": "keyed by bass sound name (e.g. '808', 'reese', 'neuro')", "fields": tbl_schema(F_BASS)},
+        "bass": {"note": "keyed by bass sound name (e.g. '808', 'reese', 'neuro'); lfo/ldepth/l/h/s are kept in the format "
+                         "but no longer play (#17): move the bass with lfo / lfo2 routed to bass",
+                 "fields": {k: v for k, v in tbl_schema(F_BASS).items() if k not in ("lfo", "ldepth", "l", "h", "s")}},
         "lfo": {
-            "note": "global threecycle LFO (multiplies bass cutoff by octaves OR filters break); set global.lfo_preset=-1 when editing lfo stages",
+            "note": "two global threecycle LFOs, lfo (LFO 1: global.lfo_*) and lfo2 (LFO 2: global.lfo2_*), each multiplies the "
+                    "bass cutoff by octaves OR moves the pads' cutoff OR filters a break; both may route to one place, their octaves "
+                    "add; set global.lfo_preset / lfo2_preset = -1 when editing stages",
             "global_fields": {k: {"options": e} if e else {"min": lo, "max": hi}
-                              for _, k, _, lo, hi, e in GLOBAL_FIELDS if k in ("lfo_to", "lfo_oct", "lfo_base_hz", "lfo_q", "lfo_preset")},
+                              for _, k, _, lo, hi, e in GLOBAL_FIELDS if k in LFO_GLOBALS},
             "stage_fields": {k: tbl_schema(F_BASS)[k] for k in ("lfo", "l", "h", "s")},
         },
         "pad": {"note": "dub chord stab synth (F_PAD); set global.pad_preset=-1 when editing", "fields": tbl_schema(F_PAD)},
@@ -626,19 +645,19 @@ def apply_patch(ir: dict, patch: dict, scope: str = "full") -> tuple[dict, list[
     changes = []
 
     allowed_blocks = {
-        "bass": {"bass", "lfo", "global"},
+        "bass": {"bass", "lfo", "lfo2", "global"},
         "pads": {"pad", "global"},
         "sfx": {"sfx", "global"},
         "fx_mix": {"fx", "master", "parts", "global"},
         "arrangement": {"parts", "global"},
-        "full": {"global", "parts", "fx", "master", "bass", "lfo", "pad", "sfx"},
+        "full": {"global", "parts", "fx", "master", "bass", "lfo", "lfo2", "pad", "sfx"},
     }[scope]
 
     def allowed_global_key(k):
         if scope == "full":
             return k in GLOBAL_BY_NAME
         if scope == "bass":
-            return k in ("lfo_to", "lfo_oct", "lfo_base_hz", "lfo_q", "lfo_preset", "bass_oct")
+            return k in LFO_GLOBALS + ("bass_oct",)
         if scope == "pads":
             return k in ("pad_preset", "pad_oct")
         if scope == "sfx":
@@ -670,14 +689,14 @@ def apply_patch(ir: dict, patch: dict, scope: str = "full") -> tuple[dict, list[
                         dst[k] = v
                         changes.append(f"bass.{sname}.{k}")
 
-    if "lfo" in allowed_blocks and isinstance(patch.get("lfo"), dict):
-        valid_f = {f[1] for f in F_BASS}
-        for k, v in patch["lfo"].items():
-            if k in valid_f:
-                out["lfo"][k] = v
-                changes.append(f"lfo.{k}")
-        if any(k in patch["lfo"] for k in ("l", "h", "s")) and "lfo_preset" not in (patch.get("global") or {}):
-            out["global"]["lfo_preset"] = -1
+    for key in ("lfo", "lfo2"):
+        if key in allowed_blocks and isinstance(patch.get(key), dict):
+            for k, v in patch[key].items():
+                if k in ("lfo", "l", "h", "s"):
+                    out.setdefault(key, {})[k] = v
+                    changes.append(f"{key}.{k}")
+            if any(k in patch[key] for k in ("l", "h", "s")) and f"{key}_preset" not in (patch.get("global") or {}):
+                out["global"][f"{key}_preset"] = -1
 
     if "pad" in allowed_blocks and isinstance(patch.get("pad"), dict):
         valid_f = {f[1] for f in F_PAD}
