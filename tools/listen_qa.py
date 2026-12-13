@@ -71,6 +71,11 @@ def main():
     catalog = judge_root / f"{secrets.token_hex(8)}.json"
     run.fetch_catalog(o.codex_home, catalog)
     args = run.judge_args(catalog)
+    conf = (o.codex_home / "config.toml").read_text() if (o.codex_home / "config.toml").exists() else ""
+    for name in ("leafwiki", "mireye-earth"):     # the harness turns these off; a home without them rejects the switch
+        if f"[mcp_servers.{name}]" not in conf and f'[mcp_servers."{name}"]' not in conf:
+            i = args.index(f"mcp_servers.{name}.enabled=false")
+            del args[i - 1:i + 1]
     version = subprocess.run([o.codex_bin, "--version"], capture_output=True, text=True).stdout.strip()
 
     plan = []
