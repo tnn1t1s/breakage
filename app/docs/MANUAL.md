@@ -351,12 +351,12 @@ riser, faster still, slow down, wub to trip, triplet roll, neuro switch, end fil
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| LFO 1 OUT, LFO 2 OUT | ROUTE: BASS, BRK 1, BRK 2, DRUMS (both breaks) or PADS | DEPTH, OFF to 6 octaves | CUT, 40 Hz to 9 kHz | REZ, up to 12 |
+| LFO 1 OUT, LFO 2 OUT | ROUTE: BASS, BRK 1, BRK 2, DRUMS (both breaks), PADS or NONE | DEPTH, OFF to 6 octaves | CUT, 40 Hz to 9 kHz | REZ, up to 12 |
 | STAGE 1, 2, 3 | RATE, 8 BAR to 1/32 | SHAPE: sine, tri, square, saw up, saw down, flat | LENGTH, 1 to 128 sixteenths | SPAN: AS SET, 2, 4, 8, 16 or 32 BARS |
 
 On the bass, an LFO moves the bass sound's filter, and CUT and REZ are that sound's. On the pads, it moves the
 pads' filter. On a break, it moves a low-pass filter of its own, from CUT up DEPTH octaves. With DEPTH OFF, that
-filter stays at CUT and REZ.
+filter stays at CUT and REZ. With ROUTE set to NONE, that LFO and any break filter it owned are completely off.
 
 Both LFOs can go to the same place: their movements add, in octaves. Two LFOs of 1 octave each on the bass open its
 filter up to 2 octaves when both are at the top. When both are routed to the same break, its low-pass uses the CUT
