@@ -43,7 +43,7 @@ BLACK = [1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25]
 # part: EDIT taps from HOME, its page, its MIX strip key, its bit in the state's mute mask, the state line's word
 PARTS = {"break": (1, 1, 0, 0, "break"), "bass": (3, 4, 2, 1, "bass"), "sfx": (4, 7, 3, 2, "sfx"),
          "pads": (5, 14, 4, 4, "pads")}
-STRIP_BIT = {0: 0, 1: 3, 2: 1, 3: 2, 4: 4}  # MIX strip key -> mute mask bit (BRK1, BRK2, BASS, SFX, PADS)
+STRIP_BIT = {0: 0, 1: 4, 2: 1, 3: 2, 4: 3}  # MIX strip key (BRK1, BRK2, BASS, SFX, PADS) -> mute mask bit
 NAMES = {"bass": ("bass_data.h", "BASS_LINE_NAME"), "sfx": ("sfx_data.h", "SFX_NAME"),
          "pads": ("stab_data.h", "STAB_PAT_NAME")}
 
@@ -115,7 +115,10 @@ def main():
         if bool(mask >> STRIP_BIT[k] & 1) != (k in want):
             rem.run(["tapkey", str(WHITE[k]), "release-all", "wait", "150"])
     mask = num(state(), "keys", "mute")
+    need = sum(1 << STRIP_BIT[k] for k in want)
     print(f"mute mask {mask} ({a.mix})", flush=True)
+    if mask != need:
+        sys.exit(f"mute mask {mask}, wanted {need}: the MIX keys did not do what was expected")
     go(taps)
     if num(state(), "keys", "page") != page:
         sys.exit(f"not on the {a.part} page: " + line(state(), "keys"))
