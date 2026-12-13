@@ -21,18 +21,6 @@ static uint8_t web_bank[sizeof(brkb_hdr_t) + BRKB_MAX_DATA];
 __attribute__((used, visibility("default"))) uint8_t *web_bank_buf(void) { return web_bank; }
 __attribute__((used, visibility("default"))) uint32_t web_bank_max(void) { return (uint32_t)sizeof web_bank; }
 
-static void web_bank_rechoose(void)               /* as app_usb_cmd's end: the playing breaks again, from the bank now */
-{
-    int cur = BRK->pat.now >= 0 ? BRK->pat.now : 0;
-    int cur2 = BRK2->pat.now;
-    BRK->pat.next = -1; BRK->pat.now = -1;
-    BRK2->pat.next = -1; BRK2->pat.now = -1;
-    stage_owner = -1; pend_ready = 0; pend2_ready = 0;
-    choose((uint32_t)cur);
-    if (cur2 >= 0 && !BRK2->pat.rest) choose2((uint32_t)cur2);
-    wv_for = -1; wv2_for = -1;
-}
-
 static int web_bank_write(uint32_t n, int *touched)
 {
     brkb_hdr_t hdr;
@@ -85,7 +73,7 @@ __attribute__((used, visibility("default"))) int web_bank_load(uint32_t n)
         brkb_scan();
         if (!err && !brkb)
             err = 11;
-        web_bank_rechoose();
+        brkb_restage();
     }
     pop("BREAK BANK", err ? "LOAD FAILED" : "LOADED", 1800u);
     ui_dirty = 1;

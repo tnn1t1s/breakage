@@ -65,7 +65,7 @@ wait 100
 expect page 0
 turn SELECT -1
 wait 100
-expect page 36
+expect page 37
 turn SELECT 1
 wait 100
 expect page 0

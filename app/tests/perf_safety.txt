@@ -1,0 +1,153 @@
+# Regression coverage for performance & dual-core safety fixes:
+# 1. LFO routed to PADS (LTO_PADS): K3 (CUT) & K4 (REZ) drive stab.p.cut & stab.p.q (not drum filter lfocut)
+# 2. Muted SFX knob editing preserves edited SFX pattern cutoff across unmute/pattern switch without clobbering pattern 0
+# 3. Fair Break 1 + Break 2 round-robin staging when both decks chord 2 breaks simultaneously (zero starvation)
+# 4. Unified 5-mode drum sidechain ducking cycle + code-driven FACTORY reset
+wait 300
+
+# 1. LFO -> PADS (route 4) CUT & REZ routing, plus ROUTE -> NONE (route 5) guaranteed shutoff
+tap LFO
+wait 100
+turn K1 4
+wait 100
+expect lfoto 4
+expect lfocut 400
+expect padcut 380
+expect padrez 14
+spin K3 12
+turn K4 8
+wait 100
+expect padcut 760
+expect padrez 22
+expect lfocut 400
+# Turn DEPTH up to 3.0 oct while playing, then click ROUTE to NONE (5): modulation & filter shut off completely
+tap PLAY
+turn K2 30
+wait 150
+turn K1 1
+wait 150
+expect lfoto 5
+expect bassxmul 1000
+expect padlfooct 0
+expect lfobrk1hz 0
+# Turning K3/K4 while ROUTE == NONE leaves pad, bass, and drum filter cutoffs untouched
+spin K3 12
+turn K4 8
+wait 100
+expect padcut 760
+expect padrez 22
+expect lfocut 400
+turn ALGO 1
+wait 100
+shot ps_lfo_none.png
+tap PLAY
+wait 100
+
+# 2. Muted SFX edit: mute SFX on MIX (w3 -> MIX_ORD[3] = P_HITS, bit 2 = 4), switch SFX pattern, edit CUT, unmute
+tap HOME
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 100
+expect page 20
+tapkey w3
+wait 100
+expect mute 4
+tap HOME
+tap EDIT
+tap EDIT
+tap EDIT
+tap EDIT
+wait 100
+expect page 7
+tapkey w1
+wait 100
+expect sfxpat 1
+expect sfxcut 2500
+spin K1 -12
+wait 100
+expect sfxcut 1250
+tapkey w0
+wait 100
+expect sfxpat 0
+expect sfxcut 3500
+tapkey w1
+wait 100
+expect sfxpat 1
+expect sfxcut 1250
+tap EDIT
+tap EDIT
+wait 100
+expect page 20
+tapkey w3
+wait 100
+expect mute 0
+
+# 3. Simultaneous 2-break chording on Break 1 ({0, 1}) and Break 2 ({2, 3}): neither deck starves
+tap HOME
+tap EDIT
+wait 100
+expect page 1
+key w0 down
+key w1 down
+wait 60
+key w0 up
+key w1 up
+expect break 1
+tap ARP
+wait 100
+expect page 39
+key w2 down
+key w3 down
+wait 60
+key w2 up
+key w3 up
+expect layer 3
+tap PLAY
+# Bar 1 (~0..1.43s at 168 BPM): starts on break=1, layer=3. Across next bars both Break 1 and Break 2 take turns advancing!
+wait 1600
+expect break 0
+expect layer 3
+wait 1450
+expect break 0
+expect layer 2
+wait 1450
+expect break 1
+expect layer 2
+wait 1450
+expect break 1
+expect layer 3
+
+# 4. Cycle all 5 ducking modes under live audio without glitches, then stop and factory reset
+tap FX
+wait 100
+turn ALGO 1
+wait 100
+expect page 25
+turn K2 20
+tap SEL
+wait 250
+tap SEL
+wait 250
+tap SEL
+wait 250
+tap SEL
+wait 250
+tap SEL
+wait 250
+tap PLAY
+wait 200
+tap GLO
+wait 100
+turn ALGO 1
+wait 100
+expect page 38
+turn K1 1
+turn K4 1
+wait 150
+expect break 0
+expect layerrest 1
+expect padcut 380

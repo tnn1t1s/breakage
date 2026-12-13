@@ -5,9 +5,9 @@ expect dlylo 43
 expect sdlylo 43
 tap FX
 wait 200
-turn ALGO 3
+turn ALGO 4
 wait 200
-expect page 27
+expect page 28
 expect dlytone 64
 press OCT-
 wait 100
@@ -55,7 +55,7 @@ tap HOME
 wait 100
 tap FX
 wait 200
-turn ALGO 3
+turn ALGO 4
 wait 200
 press OCT-
 wait 100

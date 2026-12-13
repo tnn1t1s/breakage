@@ -224,9 +224,28 @@ static void take(bass_t *v)
     v->fatgain = FAT_GAIN[n - 1];
     v->gain = fm_db2lin(p->level);
     bass_drive_update(v, p->drive);
+    v->c_drive = p->drive;
     fx_svf_set(&v->hpf, p->hp, fx_q_db(0.7f));
     v->qlin = p->ftype == BASS_LP ? fx_q_db(p->q) : p->q;
     v->inv_q = 1.0f / fm_clampf(v->qlin, 0.5f, 40.0f);
+    v->c_q = p->q;
+    v->c_ftype = p->ftype;
+}
+
+static inline void bass_sync_live(bass_t *v)
+{
+    const bass_sound_t *p = &v->p;
+    if (p->drive != v->c_drive) {
+        bass_drive_update(v, p->drive);
+        v->c_drive = p->drive;
+    }
+    if (p->q != v->c_q || p->ftype != v->c_ftype) {
+        float q = p->ftype == BASS_LP ? fx_q_db(p->q) : p->q;
+        v->qlin = q;
+        v->inv_q = 1.0f / fm_clampf(q, 0.5f, 40.0f);
+        v->c_q = p->q;
+        v->c_ftype = p->ftype;
+    }
 }
 
 void bass_init(bass_t *v)
@@ -262,12 +281,7 @@ static void live1(bass_sound_t *p, const bass_sound_t *s)
 }
 void bass_live(bass_t *v, const bass_sound_t *s)
 {
-    float q = v->p.ftype == BASS_LP ? fx_q_db(s->q) : s->q;
-    if (v->p.drive != s->drive)
-        bass_drive_update(v, s->drive);
     live1(&v->p, s);
-    v->qlin = q;
-    v->inv_q = 1.0f / fm_clampf(q, 0.5f, 40.0f);
     if (v->pending)
         live1(&v->next, s);
 }
@@ -285,7 +299,7 @@ void bass_note(bass_t *v, int midi, uint32_t samples)
 {
     const bass_sound_t *p = &v->p;
     float f = b_mtof((float)midi);
-    int legato = p->glide > 0.0f && v->last_end + (uint32_t)MS >= v->now && v->last_end != 0;
+    int legato = p->glide > 0.0f && v->has_last && (int32_t)(v->last_end + (uint32_t)MS - v->now) >= 0;
     if (legato) {
         v->ftarget = f;
         v->ftc = b_coef(p->glide * 0.5f * MS);
@@ -306,6 +320,7 @@ void bass_note(bass_t *v, int midi, uint32_t samples)
         float off = fm_maxf(5.0f * MS, (float)samples - p->gap * MS);
         v->off_at = v->now + (uint32_t)off;
         v->last_end = v->now + samples;
+        v->has_last = 1;
         v->playing = 1;
     }
 }
@@ -343,9 +358,10 @@ float bass_tick(bass_t *v)
     float y, x, cut, inc;
     int i, w;
     if (v->pending) take(v);
+    bass_sync_live(v);
     p = &v->p;
     v->now++;
-    if (v->playing && v->now >= v->off_at) {
+    if (v->playing && (int32_t)(v->now - v->off_at) >= 0) {
         env_release(&v->amp, p->rel * 0.001f);
         env_release(&v->fenv, 0.05f);
         v->playing = 0;
@@ -552,16 +568,31 @@ static void bass_sub(bass_t *v, float *out_l, float *out_r, uint32_t m)
             float mph = v->mph, cph = v->ph[0], mi = v->mi;
             float m_inc = inc * p->harm, m_dt = fm_minf(m_inc, 0.5f), m_inv = m_dt > 1e-7f ? 1.0f / m_dt : 0.0f;
             float mit = v->mitarget, mitc = v->mitc;
-            int c_sqr = p->osc == BASS_FMSQUARE;
-            for (j = 0; j < m; j++) {
-                float mq = mph + 0.5f, mod, cinc;
-                if (mq >= 1.0f) mq -= 1.0f;
-                mi += (mit - mi) * mitc;
-                mod = (mph < 0.5f ? 1.0f : -1.0f) + blep_r(mph, m_dt, m_inv) - blep_r(mq, m_dt, m_inv);
-                mph += m_inc;
-                if (mph >= 1.0f) mph -= 1.0f;
-                cinc = inc * (1.0f + mi * mod);
-                buf[j] = osc(c_sqr ? 2 : 0, &cph, cinc);
+            if (p->osc == BASS_FMSQUARE) {
+                for (j = 0; j < m; j++) {
+                    float mq = mph + 0.5f, mod, cinc;
+                    if (mq >= 1.0f) mq -= 1.0f;
+                    mi += (mit - mi) * mitc;
+                    mod = (mph < 0.5f ? 1.0f : -1.0f) + blep_r(mph, m_dt, m_inv) - blep_r(mq, m_dt, m_inv);
+                    mph += m_inc;
+                    if (mph >= 1.0f) mph -= 1.0f;
+                    cinc = inc * (1.0f + mi * mod);
+                    buf[j] = osc(2, &cph, cinc);
+                }
+            } else {
+                for (j = 0; j < m; j++) {
+                    float mq = mph + 0.5f, mod, cinc;
+                    if (mq >= 1.0f) mq -= 1.0f;
+                    mi += (mit - mi) * mitc;
+                    mod = (mph < 0.5f ? 1.0f : -1.0f) + blep_r(mph, m_dt, m_inv) - blep_r(mq, m_dt, m_inv);
+                    mph += m_inc;
+                    if (mph >= 1.0f) mph -= 1.0f;
+                    cinc = inc * (1.0f + mi * mod);
+                    buf[j] = fm_sin_turns(cph);
+                    cph += cinc;
+                    if (cph >= 1.0f) cph = cph < 2.0f ? cph - 1.0f : wrap1(cph);
+                    else if (cph < 0.0f) cph = cph >= -1.0f ? cph + 1.0f : wrap1(cph);
+                }
             }
             v->mph = mph;
             v->ph[0] = cph;
@@ -623,23 +654,23 @@ static void bass_sub(bass_t *v, float *out_l, float *out_r, uint32_t m)
                 /* high-pass */
                 hp = (x - hr * hs1 - hg * hs1 - hs2) * hh;
                 bp = hg * hp + hs1;
-                hs1 = fm_flush(hg * hp + bp);
+                hs1 = hg * hp + bp;
                 lp = hg * bp + hs2;
-                hs2 = fm_flush(hg * bp + lp);
+                hs2 = hg * bp + lp;
                 /* main filter */
                 x = hp;
                 hp = (x - fr * fs1 - fg * fs1 - fs2) * fh;
                 bp = fg * hp + fs1;
-                fs1 = fm_flush(fg * hp + bp);
+                fs1 = fg * hp + bp;
                 lp = fg * bp + fs2;
-                fs2 = fm_flush(fg * bp + lp);
+                fs2 = fg * bp + lp;
                 x = is_lp ? lp : bp * fr;
                 /* Mackie-style asymmetric drive + DC blocker */
                 x = (bass_tanhf(dk * x + dbias) - dbias0) * dnorm;
                 {
                     float y = x - dcx1 + 0.9993f * dcy1;
                     dcx1 = x;
-                    dcy1 = fm_flush(y);
+                    dcy1 = y;
                     drv_x = y;
                 }
                 x = drv_x;
@@ -647,29 +678,29 @@ static void bass_sub(bass_t *v, float *out_l, float *out_r, uint32_t m)
                 if (do_fat_s) {
                     const float k140 = 870.9f / FX_FS;
                     float s = sbuf[j], shp, sbp, slp;
-                    slp1 = fm_flush(slp1 + k140 * (s - slp1));
+                    slp1 = slp1 + k140 * (s - slp1);
                     s -= slp1;
                     shp = (s - fr * ss1 - fg * ss1 - ss2) * fh;
                     sbp = fg * shp + ss1;
-                    ss1 = fm_flush(fg * shp + sbp);
+                    ss1 = fg * shp + sbp;
                     slp = fg * sbp + ss2;
-                    ss2 = fm_flush(fg * sbp + slp);
+                    ss2 = fg * sbp + slp;
                     s = is_lp ? slp : sbp * fr;
                     s = bass_tanhf(dk * s) * dnorm;
-                    slp2 = fm_flush(slp2 + k140 * (s - slp2));
+                    slp2 = slp2 + k140 * (s - slp2);
                     side = (s - slp2) * 0.40f;
                 } else if (do_fm_s) {
                     const float k160 = 993.9f / FX_FS;
                     float h = drv_x, y1, y2;
-                    slp1 = fm_flush(slp1 + k160 * (h - slp1));
+                    slp1 = slp1 + k160 * (h - slp1);
                     h -= slp1;
-                    slp2 = fm_flush(slp2 + k160 * (h - slp2));
+                    slp2 = slp2 + k160 * (h - slp2);
                     h -= slp2;
                     /* 2-stage transposed DF-II allpass (~509 Hz & ~1726 Hz), unity mag, zero RAM buffer */
                     y1 = -0.93f * h + ap1;
-                    ap1 = fm_flush(h + 0.93f * y1);
+                    ap1 = h + 0.93f * y1;
                     y2 = -0.78f * y1 + ap2;
-                    ap2 = fm_flush(y1 + 0.78f * y2);
+                    ap2 = y1 + 0.78f * y2;
                     side = y2 * 0.22f;
                 }
                 /* clean sine sub (100% dead-center mono) */
@@ -686,16 +717,16 @@ static void bass_sub(bass_t *v, float *out_l, float *out_r, uint32_t m)
                     out_l[j] = x * env_g;
                 }
             }
-            v->hpf.s1 = hs1; v->hpf.s2 = hs2;
-            v->flt.s1 = fs1; v->flt.s2 = fs2;
-            v->dc.x1 = dcx1; v->dc.y1 = dcy1;
+            v->hpf.s1 = fm_flush(hs1); v->hpf.s2 = fm_flush(hs2);
+            v->flt.s1 = fm_flush(fs1); v->flt.s2 = fm_flush(fs2);
+            v->dc.x1 = dcx1; v->dc.y1 = fm_flush(dcy1);
             v->sph = sph;
             if (do_fat_s) {
-                v->flt_s1 = ss1; v->flt_s2 = ss2;
-                v->shp_lp1 = slp1; v->shp_lp2 = slp2;
+                v->flt_s1 = fm_flush(ss1); v->flt_s2 = fm_flush(ss2);
+                v->shp_lp1 = fm_flush(slp1); v->shp_lp2 = fm_flush(slp2);
             } else if (do_fm_s) {
-                v->shp_lp1 = slp1; v->shp_lp2 = slp2;
-                v->ap1 = ap1; v->ap2 = ap2;
+                v->shp_lp1 = fm_flush(slp1); v->shp_lp2 = fm_flush(slp2);
+                v->ap1 = fm_flush(ap1); v->ap2 = fm_flush(ap2);
             }
         }
     }
@@ -706,21 +737,22 @@ static void bass_render_block(bass_t *v, float *out_l, float *out_r, uint32_t n)
 {
     uint32_t o = 0;
     if (v->pending) take(v);
+    bass_sync_live(v);
     while (o < n) {
         uint32_t m = n - o;
+        int32_t rem;
         if (m > 16u) m = 16u;
-        if (v->playing && v->now < v->off_at && v->off_at - v->now < m) {
-            uint32_t pre = v->off_at - v->now;
-            if (pre) {
-                bass_sub(v, out_l + o, out_r ? out_r + o : 0, pre);
-                o += pre;
-            }
+        rem = (int32_t)(v->off_at - v->now);
+        if (v->playing && rem > 0 && (uint32_t)rem < m) {
+            uint32_t pre = (uint32_t)rem;
+            bass_sub(v, out_l + o, out_r ? out_r + o : 0, pre);
+            o += pre;
             env_release(&v->amp, v->p.rel * 0.001f);
             env_release(&v->fenv, 0.05f);
             v->playing = 0;
             continue;
         }
-        if (v->playing && v->now >= v->off_at) {
+        if (v->playing && rem <= 0) {
             env_release(&v->amp, v->p.rel * 0.001f);
             env_release(&v->fenv, 0.05f);
             v->playing = 0;

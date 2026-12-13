@@ -45,7 +45,7 @@
  * 1 its depth (tenths of an octave), 2 its preset; 3, 4, 5 LFO 2's */
 #include <stddef.h>                              /* (offsetof: the knob table) */
 #include "fastmath.h"
-#include "../shared/midiclock.c"
+#include "../shared/midiclock.h"
 #include "../shared/wire.c"
 #include "../shared/ui.c"
 #if defined(__has_include)
@@ -112,12 +112,19 @@ enum { P_BREAK, P_BASS, P_HITS, P_PADS, P_BRK2, NPART };
 #define NMIX 5
 static const uint8_t MIX_ORD[NPART] = {P_BREAK, P_BRK2, P_BASS, P_HITS, P_PADS};
 static uint8_t mix_win;                           /* MIX 4-knob focus window: 0 = strips 1..4, 1 = strips 2..5 */
-static part_t part[NPART] = {
+static const part_t PART_DEF[NPART] = {
     {{-1, -1, 1, 0}, {0, -1, 0, 0}, 0, {0, 40, 0}, 0},   /* Break 1 (pattern: break, set by app_init: key 1) */
     {{0, -1, 1, 0}, {0, -1, 0, 0}, 0, {0, 0, 0}, 0},     /* Bass (pattern: bass line, key 1) */
     {{0, -1, 0, 1}, {0, -1, 0, 0}, -3, {0, 70, 0}, 0},   /* SFX (send[FX_REV] taps post-SFX-delay stereo into FX_REV) */
     {{0, -1, 0, 1}, {0, -1, 0, 0}, -4, {85, 75, 0}, 0},  /* Pads (stabs/pads: two bars; resting at boot) */
     {{-1, -1, 0, 1}, {0, -1, 0, 0}, -4, {0, 20, 0}, 0},  /* Break 2 (classic jungle top-break; resting until picked) */
+};
+static part_t part[NPART] = {
+    {{-1, -1, 1, 0}, {0, -1, 0, 0}, 0, {0, 40, 0}, 0},
+    {{0, -1, 1, 0}, {0, -1, 0, 0}, 0, {0, 0, 0}, 0},
+    {{0, -1, 0, 1}, {0, -1, 0, 0}, -3, {0, 70, 0}, 0},
+    {{0, -1, 0, 1}, {0, -1, 0, 0}, -4, {85, 75, 0}, 0},
+    {{-1, -1, 0, 1}, {0, -1, 0, 0}, -4, {0, 20, 0}, 0},
 };
 #define BRK (&part[P_BREAK])
 #define BAS (&part[P_BASS])
@@ -159,7 +166,7 @@ static void sel_set_mask(sel_t *s, uint16_t m, int32_t n, int32_t base, int32_t 
  * three mu-law buffers (Break 1 active, Layer Break 2 active, and 1 shared staging buffer for glitch-free bar-line
  * switching on both decks). buf2 is split across .bss and .pool so both RAM regions keep >4 KiB headroom. */
 #include "../shared/sampbank.c"
-#define BK_SPLIT 26880u
+#define BK_SPLIT 22784u
 static uint8_t buf0[BK_MAX];                      /* mu-law, 8 bits: .bss */
 static uint8_t buf1[BK_MAX] PLAT_POOL;            /* mu-law, 8 bits: .pool */
 static uint8_t buf2_a[BK_SPLIT];                  /* mu-law split buffer lo: .bss */
@@ -174,6 +181,7 @@ static volatile uint8_t play_b2 = 1;              /* Break 2 active buffer (0..2
 static volatile uint8_t pend_ready;               /* Break 1 staging buffer ready */
 static volatile uint8_t pend2_ready;              /* Break 2 staging buffer ready */
 static volatile int8_t stage_owner = -1;          /* -1 free, 0 Break 1, 1 Break 2 */
+static volatile uint8_t stage_turn;               /* tie-break priority when both decks stage: 0 Break 1, 1 Break 2 */
 
 /* Flash Break Bank (BRKB): stored in free flash outside APP_STORE_MAP (0xC2000..0xDFFFF) so uploaded breaks survive
  * firmware updates and public .fwsc releases need zero third-party audio compiled in.
@@ -261,7 +269,8 @@ static int brkb_hdr_valid(const brkb_hdr_t *h)
         return 0;
     for (k = 0; k < 16u; k++) {
         uint32_t ns = h->slot[k].nsamples, nb = h->slot[k].nbytes, df = h->slot[k].data_off;
-        if (ns == 0u || ns > BK_MAX || nb < (ns + 1u) / 2u || df > h->data_bytes || nb > h->data_bytes - df)
+        if (ns == 0u || ns > BK_MAX || nb < (ns + 1u) / 2u || df > h->data_bytes || nb > h->data_bytes - df
+            || h->slot[k].name[15] != 0)
             return 0;
     }
     return 1;
@@ -423,6 +432,7 @@ static void choose(uint32_t k)                    /* Break 1: decoded into stagi
     pend_ready = 1;
     if (!mc_running() || BRK->pat.now < 0) {
         play_b = (uint8_t)st;
+        __asm__ volatile("" ::: "memory");
         BRK->pat.now = (int8_t)k;
         BRK->pat.next = -1;
         pend_ready = 0;
@@ -434,9 +444,9 @@ static void choose2(uint32_t k)                   /* Layer Break 2: decoded into
     uint32_t st;
     if ((int32_t)k == BRK2->pat.now && BRK2->pat.next < 0)
         return;
-    if (mc_running() && stage_owner == 0 && pend_ready)
-        return;                                   /* Break 1 already staged for this bar line; Layer picks up next */
     pend2_ready = 0;
+    if (stage_owner == 0)
+        pend_ready = 0, BRK->pat.next = -1;
     stage_owner = 1;
     __asm__ volatile("" ::: "memory");
     st = stage_buf_idx();
@@ -446,6 +456,7 @@ static void choose2(uint32_t k)                   /* Layer Break 2: decoded into
     pend2_ready = 1;
     if (!mc_running() || BRK2->pat.now < 0) {
         play_b2 = (uint8_t)st;
+        __asm__ volatile("" ::: "memory");
         BRK2->pat.now = (int8_t)k;
         BRK2->pat.next = -1;
         pend2_ready = 0;
@@ -478,9 +489,10 @@ static void brk2_set_mask(uint16_t m, int32_t focus_k)
     else if (m && (BRK2->pat.now < 0 || !(m >> BRK2->pat.now & 1u)))
         choose2((uint32_t)set_next(m, focus_k >= 0 ? focus_k : BRK2->pat.now, 16));
 }
-static void brk_ahead(void)                       /* the main loop: next bar's Break 1 / Layer Break 2 decoded ahead */
+static void brk_ahead(void)                       /* the main loop: next bar's Break 1 / Layer Break 2 decoded ahead (fair round-robin on ties) */
 {
-    int32_t w, w2;
+    int32_t w = -1, w2 = -1;
+    int need1 = 0, need2 = 0;
     if (!mc_running())
         return;
     if (BRK->pat.set && BRK->pat.now >= 0) {
@@ -490,16 +502,18 @@ static void brk_ahead(void)                       /* the main loop: next bar's B
                 pend_ready = 0, BRK->pat.next = -1;
                 if (stage_owner == 0) stage_owner = -1;
             }
-        } else if (BRK->pat.next != w) {
-            choose((uint32_t)w);
-            return;
+        } else {
+            need1 = (w >= 0);
         }
+    } else if (BRK->pat.next >= 0) {
+        pend_ready = 0, BRK->pat.next = -1;
+        if (stage_owner == 0) stage_owner = -1;
     }
     if (BRK2->pat.set) {
         if (BRK2->pat.now < 0) {
             w2 = set_next(BRK2->pat.set, -1, 16);
             if (w2 >= 0)
-                choose2((uint32_t)w2);
+                choose2((uint32_t)w2);            /* immediate first-arm swap frees staging buffer right away */
         } else {
             w2 = (BRK2->pat.set >> BRK2->pat.now & 1u) ? set_next(BRK2->pat.set, BRK2->pat.now, 16) : set_next(BRK2->pat.set, -1, 16);
             if (w2 == BRK2->pat.now) {
@@ -507,10 +521,20 @@ static void brk_ahead(void)                       /* the main loop: next bar's B
                     pend2_ready = 0, BRK2->pat.next = -1;
                     if (stage_owner == 1) stage_owner = -1;
                 }
-            } else if (w2 >= 0 && BRK2->pat.next != w2) {
-                choose2((uint32_t)w2);
+            } else {
+                need2 = (w2 >= 0);
             }
         }
+    } else if (BRK2->pat.next >= 0) {
+        pend2_ready = 0, BRK2->pat.next = -1;
+        if (stage_owner == 1) stage_owner = -1;
+    }
+    if (need1 && (!need2 || !stage_turn)) {
+        if (BRK->pat.next != w || !pend_ready || stage_owner != 0)
+            choose((uint32_t)w);
+    } else if (need2) {
+        if (BRK2->pat.next != w2 || !pend2_ready || stage_owner != 1)
+            choose2((uint32_t)w2);
     }
 }
 
@@ -710,7 +734,8 @@ static void stab_follow_snap(int32_t l, int32_t v, int32_t bl, int32_t bv, int b
 static jfx_t sfx PLAT_POOL __attribute__((aligned(32)));
 static jfx_sound_t sfx_snd[SFX_N] PLAT_POOL;      /* the sounds, as the SFX pages left them (from SFX_SOUND) */
 static jfx_ev_t sfx_ev[32];                       /* the pattern playing, varied (the render's) */
-static int8_t sfx_for_pat = -1, sfx_for_var = -1;
+static int8_t sfx_for_pat = -1, sfx_for_var = -1, sfx_snd_cur = -1;
+static volatile uint8_t sfx_dirty = 1;            /* UI edited sfx_snd[]: synced to sfx.p on CPU0 while CPU1 is idle */
 static volatile int32_t sfx_pitch;                /* PITCH: semitones on every note */
 static volatile int8_t bass_oct, pad_oct;         /* OCT- / OCT+ on the BASS and PADS pages: octaves on the bass line,
                                                    * the chords' root (-1..+1, -2..+1); the SFX's: PITCH by 12 */
@@ -722,16 +747,16 @@ static volatile uint8_t sfx_cut;                  /* the last pattern unset: sil
 static float sfx_cg = 1.0f;                       /* (its fade: 6 ms) */
 static int32_t sfx_clr = -1;                      /* (then the delay's lines emptied, a little a sub-block: 46 ms;
                                                    *  -1: not) */
+static jfx_sound_t *sfx_edited(void)
+{
+    int32_t l = part[P_HITS].pat.now;
+    return &sfx_snd[l >= 0 && l < SFX_N ? l : 0];
+}
 static void sfx_follow_snap(int32_t l, int32_t v, int32_t pitch)   /* the pattern and variation playing -> the voice (in the render) */
 {
     sfx.key = (int8_t)(53 + pitch);
     if (l < 0 || (l == sfx_for_pat && v == sfx_for_var))
         return;
-    if (l != sfx_for_pat) {                       /* (the sound edited: kept; the next one's in) */
-        if (sfx_for_pat >= 0)
-            sfx_snd[sfx_for_pat] = sfx.p;
-        sfx.p = sfx_snd[l];
-    }
     jfx_line(&sfx, sfx_ev, jfx_vary(pt_sfx(l), pt_sfx_n(l), v, sfx_ev));
     sfx.up = (int8_t)(v == JV_UP ? 12 : v == JV_DOWN ? -12 : 0);
     sfx.flip = (int8_t)(v == JV_FLIP);
@@ -944,13 +969,11 @@ static void fx_load(int k, int pick)              /* a slot's effect and its own
     fx_pick[k] = (uint8_t)pick;
     fx_set(fxslot_at(k), pick, fx_kn[k]);
 }
-static brk_kick_sc_t kick_sc = {0.0f, 0.0f, 0.0f, 0.0f, 0.06f, 1.0f, 0.0f};
-static brk_drum_sc_t drum_sc PLAT_POOL;           /* HITS>BASS, SPLIT>BASS and the softener (#13-15); in .pool: .bss is full */
+static brk_drum_sc_t drum_sc PLAT_POOL;           /* unified drum-keyed sidechain ducking & transient softener (#13-15) */
 static int pump_norm_by(int v) { return (v == PB_KICK || v == PB_T1 || v == PB_HITS || v == PB_SPLIT) ? v : PB_METRO; }
 static float pump_shown_db(void)
 {
-    int v = master_get(MST, MS_PUMP_BY);
-    return v == PB_METRO ? master_pump_db(MST) : (v == PB_HITS || v == PB_SPLIT) ? drum_sc.db_view : kick_sc.db_view;
+    return master_get(MST, MS_PUMP_BY) == PB_METRO ? master_pump_db(MST) : drum_sc.db_view;
 }
 static const char *pump_mode_name(int v)
 {
@@ -984,9 +1007,6 @@ static void fx_start(void)
     master_init(MST);
     master_set(MST, MS_PUMP_BY, PB_METRO);       /* PB_KICK (KICK>BASS), PB_T1 (KICK>ALL), or PB_METRO (BEAT>ALL) */
     master_set(MST, MS_PUMP_ACC, 0);
-    kick_sc.lp1 = kick_sc.lp2 = kick_sc.env = kick_sc.fl = kick_sc.db_view = 0.0f;
-    kick_sc.pk = 0.06f;
-    kick_sc.g = 1.0f;
     brk_drum_reset(&drum_sc);
 }
 
@@ -1008,7 +1028,7 @@ static const struct { const char *name; uint8_t l[3], s[3]; } LFO_PRE[10] = {
     {"end fill", {BASS_4N, BASS_8N, BASS_32N}, {12, 2, 2}},
     {"half-time", {BASS_1M, BASS_4N, BASS_8T}, {16, 8, 8}},
 };
-enum { LTO_BASS, LTO_BREAK, LTO_BRK2, LTO_DRUMS, LTO_PADS };   /* (PADS appended: saved presets keep 0..3) */
+enum { LTO_BASS, LTO_BREAK, LTO_BRK2, LTO_DRUMS, LTO_PADS, LTO_NONE, NLTO };   /* (PADS, NONE appended: presets keep 0..4) */
 #define NLFO 2
 typedef struct {
     lfo_cyc_t c;                                  /* the threecycle: its lfo (the span), l, h, s */
@@ -1018,7 +1038,7 @@ typedef struct {
     float q_cached, inv_q;                        /* (REZ as the filter takes it) */
     int32_t last16;
     volatile int8_t pre;                          /* the preset (-1: changed by hand) */
-    volatile uint8_t to;                          /* LTO_BASS, LTO_BREAK, LTO_BRK2, LTO_DRUMS, or LTO_PADS */
+    volatile uint8_t to;                          /* LTO_BASS..LTO_PADS, or LTO_NONE (completely off) */
     uint8_t k;                                    /* the stage playing */
 } glfo_t;
 static glfo_t lfo[NLFO];                          /* (set up by lfo_start; in .bss: .pool's headroom is less) */
@@ -1070,10 +1090,11 @@ static float rb_pad_r[RB] PLAT_POOL __attribute__((aligned(32)));
 static float rb_sfx[RB] PLAT_POOL __attribute__((aligned(32)));
 static float rb_pl[RB] PLAT_POOL, rb_pr[RB] PLAT_POOL;
 static float rb_brk[RB] PLAT_POOL, rb_brk2[RB] PLAT_POOL, rb_bass_l[RB] PLAT_POOL, rb_bass_r[RB] PLAT_POOL, rb_l[RB] PLAT_POOL, rb_r[RB] PLAT_POOL;
-/* double-buffered block FX sends & parallel lag-compensated FX returns (CPU1 reads prev while CPU0 fills cur) */
+/* double-buffered block FX sends & sub-block lag-compensated FX returns (CPU1 reads prev while CPU0 fills cur;
+ * only one RB=64 sub-block of fx_ret_l/r is ever live between CPU1's write and CPU0's sum before the next dispatch) */
 static float fx_snd_buf[2][NFX][APP_BLOCK] PLAT_POOL __attribute__((aligned(32)));
-static float fx_ret_l[NFX][APP_BLOCK] PLAT_POOL __attribute__((aligned(32)));
-static float fx_ret_r[NFX][APP_BLOCK] PLAT_POOL __attribute__((aligned(32)));
+static float fx_ret_l[NFX][RB] PLAT_POOL __attribute__((aligned(32)));
+static float fx_ret_r[NFX][RB] PLAT_POOL __attribute__((aligned(32)));
 static uint8_t fx_buf_idx;
 static uint8_t fx_any_prev[NFX];
 static int32_t last_beat = -1;
@@ -1120,7 +1141,7 @@ static struct {
 
 static uint32_t c1_run_lag_fx(uint32_t sb, uint32_t o, uint32_t m)
 {
-    uint32_t q0 = plat_ticks24(), j;
+    uint32_t q0 = plat_ticks24();
     int k;
     for (k = 0; k < NFX; k++) {
         if (!c1_fjob.lag_on[k]) {
@@ -1129,10 +1150,9 @@ static uint32_t c1_run_lag_fx(uint32_t sb, uint32_t o, uint32_t m)
         }
         if (c1_fjob.any_prev[k] || (k != FX_MOD && fx_awake(fxslot_at(k)))) {
             c1_fjob.ran[sb][k] = 1;
-            for (j = 0; j < m; j++)
-                fx_ret_l[k][o + j] = fx_ret_r[k][o + j] = 0.0f;
+            brk_zero2(fx_ret_l[k], fx_ret_r[k], m);
             fx_process_lag(fxslot_at(k), fx_snd_buf[c1_fjob.prev_idx][k] + o,
-                           fx_ret_l[k] + o, fx_ret_r[k] + o, m, (int)APP_BLOCK);
+                           fx_ret_l[k], fx_ret_r[k], m, (int)APP_BLOCK);
         } else {
             c1_fjob.ran[sb][k] = 0;
         }
@@ -1162,8 +1182,7 @@ static void c1_voices_job(uint32_t sb)
     if (psil) {
         for (k = 0; k < STAB_SLOTS; k++)
             stab.v[k].on = 0, stab.v[k].gate = 0, stab.v[k].amp.v = 0.0f;
-        for (j = 0; j < m; j++)
-            rb_pad_l[j] = rb_pad_r[j] = 0.0f;
+        brk_zero2(rb_pad_l, rb_pad_r, m);
     } else
         stab_follow_snap(c1_vjob.pad_pat, c1_vjob.pad_var, c1_vjob.bass_pat, c1_vjob.bass_var, c1_vjob.bass_on);
     for (j = 0, done = 0, prev_ctk = -2, prev_r = 2; j < m; j++) {
@@ -1197,8 +1216,7 @@ static void c1_voices_job(uint32_t sb)
     q0 = plat_ticks24();
     if (hsil) {
         sfx.gate = 0, sfx.on = 0, sfx.amp = 0.0f, sfx.last_ev = -1;
-        for (j = 0; j < m; j++)
-            rb_sfx[j] = 0.0f;
+        brk_zero(rb_sfx, m);
         c1_vjob.sdly_ran = 0;
     } else
         sfx_follow_snap(c1_vjob.sfx_pat, c1_vjob.sfx_var, c1_vjob.sfx_pitch);
@@ -1218,11 +1236,9 @@ static void c1_voices_job(uint32_t sb)
     if (!hsil) {
         if (m > done)
             jfx_block(&sfx, rb_sfx + done, m - done);
-        for (j = 0; j < m; j++)
-            rb_sfx[j] *= c1_vjob.hgain;
+        brk_scale(rb_sfx, c1_vjob.hgain, m);
         if (c1_vjob.do_sdly && (sfx.on || fx_awake(fxslot_at(FX_SDLY)))) {
-            for (j = 0; j < m; j++)
-                rb_tl[j] = rb_tr[j] = 0.0f;
+            brk_zero2(rb_tl, rb_tr, m);
             fx_process(fxslot_at(FX_SDLY), rb_sfx, rb_tl, rb_tr, m);
             c1_vjob.sdly_ran = 1;
         } else {
@@ -1275,6 +1291,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     int use_c2 = 0, fx_inflight = 0, fx_any_lag = 0;
     int32_t prev_tk = -2;
     float tc1ms_16;
+    const uint8_t *ko1_prev = (const uint8_t *)(uintptr_t)1, *ko2_prev = (const uint8_t *)(uintptr_t)1;
+    brk_slices_t sl1, sl2;
+    brk_duck_cfg_t dc;
     if (stab_pend) {
         stab.p = stab_next;
         __asm__ volatile("" ::: "memory");
@@ -1310,6 +1329,24 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         float fxbpm = mc_bpm_steady();
         fx_tempo(fxslot_at(FX_DLY), fxbpm > 1.0f ? fxbpm : 170.0f);
         fx_tempo(fxslot_at(FX_SDLY), fxbpm > 1.0f ? fxbpm : 170.0f);
+    }
+    {   /* precompute drum-keyed sidechain ducking config once per 256-sample block (zero transcendentals when idle) */
+        int pby = master_get(MST, MS_PUMP_BY);
+        dc.mode = (pby == PB_HITS || pby == PB_KICK) ? DUCK_HITS : pby == PB_SPLIT ? DUCK_SPLIT
+                : pby == PB_T1 ? DUCK_ALL : DUCK_NONE;
+        dc.max_db = 24.0f * (float)master_get(MST, MS_PUMP) * (1.0f / 127.0f);
+        dc.snare = (pby == PB_HITS || pby == PB_SPLIT) ? (float)master_get(MST, MS_SNARE) * (1.0f / 127.0f) : 0.0f;
+        dc.soft_db = 6.0f * (float)master_get(MST, MS_SOFT) * (1.0f / 127.0f);
+        if ((dc.mode != DUCK_NONE && dc.max_db > 0.01f) || dc.soft_db > 0.01f) {
+            float rel_ms = master_pump_ms(master_get(MST, MS_PUMP_REL));
+            dc.a_rel = 1.0f - fm_expf(-1000.0f / ((rel_ms < 10.0f ? 10.0f : rel_ms) * FX_FS));
+            dc.split_k = dc.mode == DUCK_SPLIT
+                       ? 1.0f - fm_expf(-6.2831853f * master_split_hz(master_get(MST, MS_SPLIT)) * (1.0f / FX_FS))
+                       : 0.0f;
+        } else {
+            dc.a_rel = 0.0f;
+            dc.split_k = 0.0f;
+        }
     }
     mc_block(plat_ticks24());
     for (sb = 0, o = 0; o < n; sb++, o += RB) {
@@ -1350,6 +1387,15 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             }
             pad_rest_buf[j] = part[P_PADS].pat.rest;
             sfx_rest_buf[j] = part[P_HITS].pat.rest;
+        }
+        {   /* sync edited SFX sound on CPU0 while CPU1 is idle (no cross-core race with jfx_block) */
+            int32_t sl = part[P_HITS].pat.now;
+            if (sl >= 0 && sl < SFX_N && (sfx_dirty || sl != sfx_snd_cur)) {
+                sfx.p = sfx_snd[sl];
+                sfx_snd_cur = (int8_t)sl;
+                __asm__ volatile("" ::: "memory");
+                sfx_dirty = 0;
+            }
         }
         /* snapshot voice inputs and dispatch Pads + SFX (+ sub-block 0 lag-FX) to CPU1 in parallel with Break + LFO + Bass */
         c1_vjob.spt = spt;
@@ -1403,6 +1449,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                                 BRK->pat.next = -1;
                                 pend_ready = 0;
                                 stage_owner = -1;
+                                stage_turn = 1;
                             }
                             BRK2->pat.rest = (uint8_t)!BRK2->pat.set;
                             if (BRK2->pat.next >= 0 && pend2_ready && stage_owner == 1 && (adv || BRK2->pat.now < 0 || !(BRK2->pat.set >> BRK2->pat.now & 1u))) {
@@ -1411,6 +1458,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                                 BRK2->pat.next = -1;
                                 pend2_ready = 0;
                                 stage_owner = -1;
+                                stage_turn = 0;
                             }
                             if (!(bar & 1)) {             /* the bass: its lines are two bars, so every other bar line
                                                            * (the pads' and the SFX's: the pre-pass) */
@@ -1462,13 +1510,17 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             }
             {   /* Break 1 & Break 2 chunk renderers compiled at -O2 in shared/brk_dsp.c */
                 int32_t b = BRK->pat.now, b2 = BRK2->pat.now;
+                const uint8_t *ko1 = (BRK->var.now > 0 && b >= 0) ? pt_korder(b, BRK->var.now - 1) : 0;
+                const uint8_t *ko2 = (BRK2->var.now > 0 && b2 >= 0) ? pt_korder(b2, BRK2->var.now - 1) : 0;
                 float ph1 = shown_phase, ph2 = shown_phase2;
                 brk_b1_cfg_t c1;
                 brk_b2_cfg_t c2;
+                if (ko1 != ko1_prev) { brk_prep_slices(&sl1, ko1); ko1_prev = ko1; }
+                if (ko2 != ko2_prev) { brk_prep_slices(&sl2, ko2); ko2_prev = ko2; }
                 c1.bb = &BBUF[play_b];
                 c1.ulaw = ulaw;
                 c1.bp_r = BP_R;
-                c1.korder = (BRK->var.now > 0 && b >= 0) ? pt_korder(b, BRK->var.now - 1) : 0;
+                c1.sl = &sl1;
                 c1.bp_st0 = (const int8_t *)bp_st[0];
                 c1.bp_st1 = (const int8_t *)bp_st[1];
                 c1.bp_bar0 = bp_bar[0];
@@ -1492,7 +1544,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 
                 c2.bb = &BBUF[play_b2];
                 c2.ulaw = ulaw;
-                c2.korder = (BRK2->var.now > 0 && b2 >= 0) ? pt_korder(b2, BRK2->var.now - 1) : 0;
+                c2.sl = &sl2;
                 c2.N = b2 >= 0 ? brk_len((uint32_t)b2) : 1u;
                 c2.L = L2;
                 c2.inv_L = inv_L2;
@@ -1531,8 +1583,16 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     lfo_pos = ((float)ltk + f_buf[0]) * (1.0f / 6.0f);
                 for (li = 0; li < NLFO; li++) {
                     glfo_t *lf = &lfo[li];
-                    float w = 0.0f, oct = lf->oct;
                     uint8_t to = lf->to;
+                    float w = 0.0f, oct;
+                    if (to >= LTO_NONE) {         /* ROUTE = NONE: LFO & drum low-pass completely off */
+                        lf->last16 = -1;
+                        lf->g[0] = lf->g[1] = lf->g[2] = 0.0f;
+                        if (o == 0u && k0 == 0u)
+                            lf->shown_w = 0.0f;
+                        continue;
+                    }
+                    oct = lf->oct;
                     if (oct > 0.0f) {
                         int kk;
                         float tc = km == 16u ? tc1ms_16 : bass.tc1ms * (float)km;
@@ -1563,6 +1623,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 if (f1) {
                     fx_svf_set_r(&kflt, f1->base * fm_exp2f(o1), f1->inv_q);
                     brk_svf_lp(&kflt, rb_brk + k0, km);
+                } else {
+                    kflt.s1 = kflt.s2 = 0.0f;
                 }
                 if (f2) {
                     if (f2 == f1 && o2 == o1) {
@@ -1570,6 +1632,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     } else
                         fx_svf_set_r(&kflt2, f2->base * fm_exp2f(o2), f2->inv_q);
                     brk_svf_lp(&kflt2, rb_brk2 + k0, km);
+                } else {
+                    kflt2.s1 = kflt2.s2 = 0.0f;
                 }
                 bass.xmul = ob != 0.0f ? fm_exp2f(ob) : 1.0f;
                 stab.xoct = op;                   /* (the pads' cutoff, octaves: core 1 reads it) */
@@ -1579,18 +1643,14 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     lfo_shown_hz[1] = f2 && mv2 ? f2->base * fm_exp2f(o2) : 0.0f;
                 }
             }
-            for (jj = 0; jj < km; jj++) {
-                pk[MT_BRK] = fm_maxf(pk[MT_BRK], fm_fabsf(rb_brk[k0 + jj]));
-                pk[MT_BRK2] = fm_maxf(pk[MT_BRK2], fm_fabsf(rb_brk2[k0 + jj]));
-            }
+            brk_peak2(rb_brk + k0, rb_brk2 + k0, km, &pk[MT_BRK], &pk[MT_BRK2]);
             tk_brk += plat_ticks24() - q;
             /* Bass: sub-block renderer with exact sample-accurate clock triggers (measured once per 16 samples) */
             q = plat_ticks24();
             bass_follow();
             if (bsil) {
                 bass_clock(&bass, -1, 0.0f, spt);
-                for (jj = 0; jj < km; jj++)
-                    rb_bass_l[k0 + jj] = rb_bass_r[k0 + jj] = 0.0f;
+                brk_zero2(rb_bass_l + k0, rb_bass_r + k0, km);
             } else {
                 uint32_t done = 0;
                 for (jj = 0; jj < km; jj++) {
@@ -1610,13 +1670,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 }
                 if (km > done)
                     bass_block_stereo(&bass, rb_bass_l + k0 + done, rb_bass_r + k0 + done, km - done);
-                for (jj = 0; jj < km; jj++) {
-                    float g = bgain * bon_buf[jj] * mg_bass_buf[jj];
-                    float yl = rb_bass_l[k0 + jj] * g, yr = rb_bass_r[k0 + jj] * g;
-                    rb_bass_l[k0 + jj] = yl;
-                    rb_bass_r[k0 + jj] = yr;
-                    pk[MT_BASS] = fm_maxf(pk[MT_BASS], fm_maxf(fm_fabsf(yl), fm_fabsf(yr)));
-                }
+                pk[MT_BASS] = brk_scale_bass(rb_bass_l + k0, rb_bass_r + k0, bon_buf, mg_bass_buf, bgain, km, pk[MT_BASS]);
             }
             tb += plat_ticks24() - q;
         }
@@ -1652,51 +1706,14 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     /* P_HITS FX_REV taps post-SFX-delay stereo below (single unified wire, no pre-delay duplicate) */
                     const float sh_k = (k == FX_REV) ? 0.0f : sg[P_HITS][k] * MIX_IN * mg[P_HITS];
                     const float sp_k = 0.5f * sg[P_PADS][k];
-                    for (j = 0; j < m; j++)
-                        dst[j] = rb_brk[j] * sb_k + rb_brk2[j] * sb2_k
-                               + (rb_bass_l[j] + rb_bass_r[j]) * sba_k
-                               + rb_sfx[j] * sh_k
-                               + (rb_pad_l[j] + rb_pad_r[j]) * sp_k;
+                    brk_accum_send(dst, rb_brk, rb_brk2, rb_bass_l, rb_bass_r, rb_sfx, rb_pad_l, rb_pad_r,
+                                   sb_k, sb2_k, sba_k, sh_k, sp_k, m);
                 } else if (fx_any_prev[k] || (k != FX_MOD && fx_awake(fxslot_at(k)))) {
-                    for (j = 0; j < m; j++)
-                        dst[j] = 0.0f;
+                    brk_zero(dst, m);
                 }
             }
-            {
-                int pby = master_get(MST, MS_PUMP_BY);
-                float max_db = 24.0f * (float)master_get(MST, MS_PUMP) * (1.0f / 127.0f);
-                float rel_ms = master_pump_ms(master_get(MST, MS_PUMP_REL));
-                brk_duck_cfg_t dc;               /* the drums keying the bass (#13-15) */
-                dc.mode = pby == PB_HITS ? DUCK_HITS : pby == PB_SPLIT ? DUCK_SPLIT : DUCK_NONE;
-                dc.max_db = max_db;
-                dc.snare = (float)master_get(MST, MS_SNARE) * (1.0f / 127.0f);
-                dc.rel_ms = rel_ms;
-                dc.split_k = 1.0f - fm_expf(-6.2831853f * master_split_hz(master_get(MST, MS_SPLIT)) * (1.0f / FX_FS));
-                dc.soft_db = 6.0f * (float)master_get(MST, MS_SOFT) * (1.0f / 127.0f);
-                brk_drum_duck(&drum_sc, &dc, rb_brk, 1.0f / MIX_IN, rb_bass_l, rb_bass_r, m);
-                if (pby == PB_HITS || pby == PB_SPLIT) {
-                    kick_sc.db_view = 0.0f, kick_sc.g = 1.0f;
-                    for (j = 0; j < m; j++) {
-                        rb_l[j] = rb_bass_l[j] + rb_pad_l[j];
-                        rb_r[j] = rb_bass_r[j] + rb_pad_r[j];
-                    }
-                } else if (pby == PB_KICK) {
-                    brk_kick_duck(&kick_sc, rb_brk, 1.0f / MIX_IN, rb_bass_l, rb_bass_r, m, max_db, rel_ms);
-                    for (j = 0; j < m; j++) {
-                        rb_l[j] = rb_bass_l[j] + rb_pad_l[j];
-                        rb_r[j] = rb_bass_r[j] + rb_pad_r[j];
-                    }
-                } else {
-                    for (j = 0; j < m; j++) {     /* (stereo pads + stereo bass: melodic group, pumped) */
-                        rb_l[j] = rb_bass_l[j] + rb_pad_l[j];
-                        rb_r[j] = rb_bass_r[j] + rb_pad_r[j];
-                    }
-                    if (pby == PB_T1)
-                        brk_kick_duck(&kick_sc, rb_brk, 1.0f / MIX_IN, rb_l, rb_r, m, max_db, rel_ms);
-                    else
-                        kick_sc.db_view = 0.0f, kick_sc.g = 1.0f;
-                }
-            }
+            /* unified drum-keyed sidechain ducking + transient softener + stereo melodic bus sum (-O2) */
+            brk_drum_duck(&drum_sc, &dc, rb_brk, 1.0f / MIX_IN, rb_bass_l, rb_bass_r, rb_pad_l, rb_pad_r, rb_l, rb_r, m);
         }
         q = plat_ticks24();                       /* the SFX channel: the dry and its delay's return, compressed; with the
                                                    * break. Its reverb taps post-delay via part[P_HITS].send[FX_REV] */
@@ -1707,17 +1724,13 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 fx_reset_states(fxslot_at(FX_SDLY));
                 sfx_clr = -1;
             }
-            for (j = 0; j < m; j++) {
-                rb_pl[j] = rb_brk[j] * b1_pl + rb_brk2[j] * b2_pl;
-                rb_pr[j] = rb_brk[j] * b1_pr + rb_brk2[j] * b2_pr;
-            }
+            brk_pan_breaks(rb_pl, rb_pr, rb_brk, rb_brk2, b1_pl, b1_pr, b2_pl, b2_pr, m);
         } else if (c1_vjob.sdly_ran || sfx.on || fx_awake(fxslot_at(FX_SDLY))) {
             float dm = part[P_HITS].var.now == JV_THROW ? 1.0f : (float)sfx_dmix * (1.0f / 127.0f);
             float vm = (float)part[P_HITS].send[FX_REV] * (1.0f / 127.0f);
             vm *= vm * 0.5f;                      /* (squared, as the sends; half: two sides into one, at 1.0x headroom) */
             if (!c1_vjob.sdly_ran) {
-                for (j = 0; j < m; j++)
-                    rb_tl[j] = rb_tr[j] = 0.0f;
+                brk_zero2(rb_tl, rb_tr, m);
                 fx_process(fxslot_at(FX_SDLY), rb_sfx, rb_tl, rb_tr, m);
             }
             for (j = 0; j < m; j++) {
@@ -1729,8 +1742,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     if (sfx_cg <= 0.0f) {
                         sfx_cg = 1.0f, sfx_cut = 0, sfx_clr = 0;
                         sfx.gate = 0, sfx.on = 0, sfx.amp = 0.0f, sfx.last_ev = -1;
-                        for (; j < m; j++)
-                            rb_pl[j] = rb_pr[j] = 0.0f;
+                        brk_zero2(rb_pl + j, rb_pr + j, m - j);
                         break;
                     }
                     g *= sfx_cg;
@@ -1741,42 +1753,22 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                     fx_snd_buf[cur_idx][FX_REV][o + j] += (rb_pl[j] + rb_pr[j]) * vm;
             }
             jfx_comp(&sfx_comp, rb_pl, rb_pr, m);
-            for (j = 0; j < m; j++) {
-                float hl = rb_pl[j] * MIX_IN, hr = rb_pr[j] * MIX_IN;
-                pk[MT_HITS] = fm_maxf(pk[MT_HITS], fm_maxf(fm_fabsf(hl), fm_fabsf(hr)));
-                rb_pl[j] = hl + rb_brk[j] * b1_pl + rb_brk2[j] * b2_pl;
-                rb_pr[j] = hr + rb_brk[j] * b1_pr + rb_brk2[j] * b2_pr;
-            }
+            pk[MT_HITS] = brk_mix_hits_breaks(rb_pl, rb_pr, rb_brk, rb_brk2, MIX_IN, b1_pl, b1_pr, b2_pl, b2_pr, m, pk[MT_HITS]);
         } else {
             mg[P_HITS] = part[P_HITS].mute ? 0.0f : 1.0f;
             sfx_cut = 0, sfx_cg = 1.0f;           /* (unset while silent: nothing to cut; not left for the next) */
-            for (j = 0; j < m; j++) {
-                rb_pl[j] = rb_brk[j] * b1_pl + rb_brk2[j] * b2_pl;
-                rb_pr[j] = rb_brk[j] * b1_pr + rb_brk2[j] * b2_pr;
-            }
+            brk_pan_breaks(rb_pl, rb_pr, rb_brk, rb_brk2, b1_pl, b1_pr, b2_pl, b2_pr, m);
         }
         ts += plat_ticks24() - q;
         q = plat_ticks24();                       /* the sends' returns join the unducked bus (out of PUMP); the master; out */
         for (k = 0; k < NFX; k++) {
             if (c1_fjob.lag_on[k]) {
-                if (c1_fjob.ran[sb][k]) {
-                    for (j = 0; j < m; j++) {
-                        float rl = fx_ret_l[k][o + j] * MIX_IN, rr = fx_ret_r[k][o + j] * MIX_IN;
-                        pk[MT_DLY + k] = fm_maxf(pk[MT_DLY + k], fm_maxf(fm_fabsf(rl), fm_fabsf(rr)));
-                        rb_pl[j] += rl;
-                        rb_pr[j] += rr;
-                    }
-                }
+                if (c1_fjob.ran[sb][k])
+                    pk[MT_DLY + k] = brk_add_ret(rb_pl, rb_pr, fx_ret_l[k], fx_ret_r[k], MIX_IN, m, pk[MT_DLY + k]);
             } else if (any[k] || (k != FX_MOD && fx_awake(fxslot_at(k)))) {   /* (in-time FX: Lofi/Phaser, or single-core) */
-                for (j = 0; j < m; j++)
-                    rb_tl[j] = rb_tr[j] = 0.0f;
+                brk_zero2(rb_tl, rb_tr, m);
                 fx_process(fxslot_at(k), fx_snd_buf[cur_idx][k] + o, rb_tl, rb_tr, m);
-                for (j = 0; j < m; j++) {
-                    float rl = rb_tl[j] * MIX_IN, rr = rb_tr[j] * MIX_IN;
-                    pk[MT_DLY + k] = fm_maxf(pk[MT_DLY + k], fm_maxf(fm_fabsf(rl), fm_fabsf(rr)));
-                    rb_pl[j] += rl;
-                    rb_pr[j] += rr;
-                }
+                pk[MT_DLY + k] = brk_add_ret(rb_pl, rb_pr, rb_tl, rb_tr, MIX_IN, m, pk[MT_DLY + k]);
             }
         }
         /* overlap next sub-block's lag-FX on CPU1 with this sub-block's master_process + output conversion on CPU0 */
@@ -1793,13 +1785,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         }
         master_process(MST, rb_pl, rb_pr, rb_l, rb_r, rb_l, rb_r, m);
         tf += plat_ticks24() - q;
-        for (j = 0; j < m; j++) {
-            gain_now += (gain - gain_now) * 0.004f;
-            pk[MT_L] = fm_maxf(pk[MT_L], fm_fabsf(rb_l[j]));
-            pk[MT_R] = fm_maxf(pk[MT_R], fm_fabsf(rb_r[j]));
-            lr[2u * (o + j)] = (int32_t)(rb_l[j] * gain_now);
-            lr[2u * (o + j) + 1u] = (int32_t)(rb_r[j] * gain_now);
-        }
+        brk_out_dac(lr + 2u * o, rb_l, rb_r, m, &gain_now, gain, &pk[MT_L], &pk[MT_R]);
     }
     for (k = 0; k < NFX; k++)
         fx_any_prev[k] = (uint8_t)any[k];
@@ -1923,8 +1909,11 @@ static const fld_t F_SFX[] = {FD(jfx_sound_t, shape), FD(jfx_sound_t, tune), FD(
     FD(jfx_sound_t, fenv), FD(jfx_sound_t, fdec)};
 #define NF(t) ((int)(sizeof t / sizeof t[0]))
 static uint8_t pre_io[PRE_MAX] PLAT_POOL;         /* (the one going out, or coming in) */
-static uint8_t pre_kept[PRE_MAX] PLAT_POOL;       /* (the one in the flash: a new one saved only when it differs) */
-static uint32_t pre_kept_n;
+static uint32_t pre_kept_n, pre_kept_sum, pre_kept_crc;   /* (64-bit fingerprint of flash state: replaces 3840-B pre_kept) */
+static uint32_t pre_body_crc(const uint8_t *b, uint32_t n)
+{
+    return n > 12u ? ~brkb_crc_step(0xFFFFFFFFu, b + 12, n - 12u) : 0u;
+}
 static uint32_t pre_sum(const uint8_t *b, uint32_t n)   /* (from byte 12: after the magic, the length, the sum) */
 {
     uint32_t i, h = 2166136261u;
@@ -1935,10 +1924,13 @@ static uint32_t pre_sum(const uint8_t *b, uint32_t n)   /* (from byte 12: after 
 static void wr32(uint8_t *b, uint32_t v) { b[0] = (uint8_t)v, b[1] = (uint8_t)(v >> 8), b[2] = (uint8_t)(v >> 16), b[3] = (uint8_t)(v >> 24); }
 static uint32_t rd32(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
 static uint32_t pre_n;                            /* (pre_take's: where it writes) */
+static uint8_t pre_ovf;                           /* (pre_take's: set if any record exceeded PRE_MAX) */
 static void rec(uint8_t *b, int blk, int inst, int f, const void *v, uint32_t n)
 {
-    if (pre_n + 4u + n > PRE_MAX)
+    if (pre_n + 4u + n > PRE_MAX) {
+        pre_ovf = 1;
         return;
+    }
     b[pre_n++] = (uint8_t)blk, b[pre_n++] = (uint8_t)inst, b[pre_n++] = (uint8_t)f, b[pre_n++] = (uint8_t)n;
     memcpy(b + pre_n, v, n);
     pre_n += n;
@@ -1957,6 +1949,7 @@ static uint32_t pre_take(uint8_t *b)              /* the unit's settings now -> 
     int8_t c8;
     float fv;
     pre_n = 12;
+    pre_ovf = 0;
 #define RG8(f, v) (c8 = (int8_t)(v), rec(b, PB_GLOBAL, 0, f, &c8, 1))
 #define RGF(f, v) (fv = (v), rec(b, PB_GLOBAL, 0, f, &fv, 4))
     rec(b, PB_GLOBAL, 0, PG_BPM, &bpm, 2);
@@ -2005,11 +1998,10 @@ static uint32_t pre_take(uint8_t *b)              /* the unit's settings now -> 
     rec_struct(b, PB_LFO2, 0, &lfo[1].c, 0, F_LFOC, NF(F_LFOC));
     rec_struct(b, PB_PAD, 0, stab_pend ? (const void *)&stab_next : (const void *)&stab.p, 0, F_PAD, NF(F_PAD));
     for (k = 0; k < SFX_N; k++)
-        rec_struct(b, PB_SFX, k, k == sfx_for_pat ? (const void *)&sfx.p : (const void *)&sfx_snd[k], &SFX_SOUND[k],
-                   F_SFX, NF(F_SFX));   /* (the one playing: as its pages left it) */
+        rec_struct(b, PB_SFX, k, &sfx_snd[k], &SFX_SOUND[k], F_SFX, NF(F_SFX));
 #undef RG8
 #undef RGF
-    if (pre_n + 4u > PRE_MAX)                     /* (full: some left out; not kept) */
+    if (pre_ovf || pre_n > PRE_MAX)               /* (full: some left out; not kept) */
         return 0;
     wr32(b, PRE_MAGIC), wr32(b + 4, pre_n), wr32(b + 8, pre_sum(b, pre_n));
     return pre_n;
@@ -2070,9 +2062,9 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
             else if (f == PG_DLYLO) dly_lo = (uint8_t)v[0] & 0x7Fu;
             else if (f == PG_SDLYLO) sdly_lo = (uint8_t)v[0] & 0x7Fu;
             else if (f == PG_LFOPRE) lfo[0].pre = (int8_t)clamp(c, -1, 9);
-            else if (f == PG_LFOTO) lfo[0].to = (uint8_t)clamp(c, 0, 4);
+            else if (f == PG_LFOTO) lfo[0].to = (uint8_t)clamp(c, 0, LTO_NONE);
             else if (f == PG_LFO2PRE) lfo[1].pre = (int8_t)clamp(c, -1, 9);
-            else if (f == PG_LFO2TO) lfo[1].to = (uint8_t)clamp(c, 0, 4);
+            else if (f == PG_LFO2TO) lfo[1].to = (uint8_t)clamp(c, 0, LTO_NONE);
             else if (f == PG_PADPRE) stab_pre = (int8_t)clamp(c, -1, STAB_SOUNDS - 1);
             else if (f == PG_BASSOCT) bass_oct = (int8_t)clamp(c, -1, 1);
             else if (f == PG_PADOCT) pad_oct = (int8_t)clamp(c, -2, 1);
@@ -2166,8 +2158,9 @@ static int pre_put(const uint8_t *b, uint32_t max, int mode)   /* b -> the unit 
     if (!mc_running() && BRK2->pat.set)
         choose2((uint32_t)(bnow2 >= 0 && bnow2 < 16 && (BRK2->pat.set >> bnow2 & 1u) ? bnow2 : set_next(BRK2->pat.set, -1, 16)));
     bass_for_line = -1, bass_for_snd = -1;        /* (the render: the sounds again) */
-    if (sfx_for_pat >= 0)
-        sfx.p = sfx_snd[sfx_for_pat];
+    sfx_snd_cur = -1, sfx_dirty = 1;
+    if (!mc_running())
+        sfx.p = *sfx_edited();
     for (k = 0; k < NFXS; k++)
         fx_set(fxslot_at(k), fx_pick[k], fx_kn[k]);
     fx_width(fxslot_at(FX_DLY), dly_width);
@@ -2205,19 +2198,24 @@ static void pre_keep(void)                        /* the main loop: kept in the 
         return;
     last = now;
     n = pre_take(pre_io);
-    if (n < 12u || (n == pre_kept_n && !memcmp(pre_io + 12, pre_kept + 12, n - 12u)))
+    if (n < 12u)
         return;
-    {   /* (and the same a second ago: not saved while a knob is still turning) */
-        static uint32_t prev;
-        uint32_t h = pre_sum(pre_io, n) ^ n;
-        if (h != prev) {
-            prev = h;
+    {
+        uint32_t sum = rd32(pre_io + 8), crc = pre_body_crc(pre_io, n);
+        if (n == pre_kept_n && sum == pre_kept_sum && crc == pre_kept_crc)
             return;
+        {   /* (and the same a second ago: not saved while a knob is still turning) */
+            static uint32_t prev;
+            uint32_t h = sum ^ crc ^ n;
+            if (h != prev) {
+                prev = h;
+                return;
+            }
         }
-    }
-    if (!plat_store_save(OBJ_STATE, pre_io, n)) {
-        memcpy(pre_kept, pre_io, n), pre_kept_n = n;
-        pre_saved++;
+        if (!plat_store_save(OBJ_STATE, pre_io, n)) {
+            pre_kept_n = n, pre_kept_sum = sum, pre_kept_crc = crc;
+            pre_saved++;
+        }
     }
 }
 /* a message in the large font, the screen its own for a moment (an octave, the clock, the factory settings) */
@@ -2229,33 +2227,69 @@ static void pop(const char *a, const char *b, uint32_t ms)
     cat(pop_t[0], a), cat(pop_t[1], b);
     pop_until = plat_ms() + ms;
 }
-/* the factory settings: taken at power-on before the kept ones are put in (GLO's FACTORY, then CONFIRM) */
-static uint8_t fact[1024] PLAT_POOL;
-static uint32_t fact_n;
+/* the factory settings: reset directly in code (GLO's FACTORY, then CONFIRM; zero .pool snapshot buffer) */
 static uint8_t fact_arm;
 static int slot_now = -1;                         /* (the preset slot loaded last: the scene playing) */
+static int8_t wv_for = -1, wv2_for = -1;
+static void defaults_reset(void)
+{
+    uint32_t i;
+    memcpy(part, PART_DEF, sizeof part);
+    xf_ms = 4, nudge_ms = 0, fit_slice = 0, bars_i = 1;
+    b1_hpf = 60.0f, b1_tight = 100, b1_pitch = 0, b1_pan = 0;
+    l2_hpf = 320.0f, l2_tight = 80, l2_pitch = 0, l2_pan = 15;
+    l2_fit_slice = 0, l2_bars_i = 1, l2_nudge_ms = 0, l2_xf_ms = 4;
+    memset((void *)bp_st, 0, sizeof bp_st);
+    bp_bar[0] = bp_bar[1] = 0, bp_any = 0, bp_tail = 0, bp_mode = 0;
+    sfx_pitch = 0, bass_oct = 0, pad_oct = 0, slot_qi = 1, sfx_dmix = 70;
+    dly_width = 127, dly_lo = DLY_LO_DEF, sdly_lo = DLY_LO_DEF;
+    fx_pick[0] = FXT_DELAY, fx_pick[1] = FXT_REVERB + RV_PLATE, fx_pick[2] = FXT_CHORUS, fx_pick[3] = FXT_DELAY;
+    for (i = 0; i < BASS_SOUNDS; i++)
+        snd[i] = BASS_SOUND[i];
+    for (i = 0; i < BASS_LINES; i++)
+        bass_snd_ov[i] = -1;
+    bass_for_line = -1, bass_for_var = -1, bass_for_snd = -1;
+    fx_start();
+    fx_width(fxslot_at(FX_DLY), dly_width);
+    stab_pend = 0;
+    __asm__ volatile("" ::: "memory");
+    stab_next = STAB_SOUND[0];
+    stab.p = STAB_SOUND[0];
+    __asm__ volatile("" ::: "memory");
+    stab_pend = 1;
+    stab_pre = 0, stab_for_pat = -1, stab_for_var = -1;
+    for (i = 0; i < SFX_N; i++)
+        sfx_snd[i] = SFX_SOUND[i];
+    sfx_for_pat = -1, sfx_for_var = -1, sfx_snd_cur = -1, sfx_dirty = 1;
+    sfx.p = sfx_snd[0];
+    lfo_reset(&lfo[0]);
+    lfo_reset(&lfo[1]);
+    tempo_set(168);
+    pend_ready = 0, pend2_ready = 0, stage_owner = -1, stage_turn = 0;
+    choose(0);
+    wv_for = -1, wv2_for = -1;
+}
 static void factory(void)
 {
     if (mc_running() && mc_is_internal())
         mc_int_run(0);
-    if (fact_n)
-        pre_put(fact, fact_n, PUT_ALL);
+    defaults_reset();
     fact_arm = 0, slot_now = -1;
     pop("FACTORY", "SETTINGS", 2000u);
 }
 static void pre_boot(void)                        /* power-on: the settings kept (HOME held: the factory's) */
 {
     int n;
-    uint32_t fn = pre_take(pre_io);
-    if (fn && fn <= sizeof fact)
-        memcpy(fact, pre_io, fn), fact_n = fn;
     if (plat_buttons() & (1u << B_HOME)) {
         pop("FACTORY", "SETTINGS", 2500u);
         return;
     }
     n = plat_store_load(OBJ_STATE, pre_io, PRE_MAX);
-    if (n > 0 && pre_put(pre_io, (uint32_t)n, PUT_ALL))
-        memcpy(pre_kept, pre_io, (uint32_t)n), pre_kept_n = (uint32_t)n;
+    if (n >= 12 && pre_put(pre_io, (uint32_t)n, PUT_ALL)) {
+        pre_kept_n = (uint32_t)n;
+        pre_kept_sum = rd32(pre_io + 8);
+        pre_kept_crc = pre_body_crc(pre_io, (uint32_t)n);
+    }
 }
 /* ---- the PRESET slots: 8 whole settings in the flash (OBJ_SLOT0..), as the kept one; the scenes. SAVE opens their page
  * (SAVE again, HOME or another section's button: back). There the white keys 1..8 are the slots: a key loads its slot,
@@ -2442,13 +2476,13 @@ static float fclamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ?
 /* ---- the knobs: a row each, per page (KN: its name, where its value lives, what a click does, how it reads, where its
  * box's bar sits), one kn_turn and one kn_box for them all. A few are more than a number: KN_CUSTOM (kn_custom_*), and
  * KN_ROUTE, the LFO's CUT and REZ, which are the filter's of what ROUTE names */
-enum { KN_NONE, KN_I32, KN_U8, KN_F, KN_SNDF, KN_SNDU8, KN_MST, KN_FX, KN_CUSTOM, KN_ROUTE, KN_MIX };
+enum { KN_NONE, KN_I32, KN_U8, KN_F, KN_SNDF, KN_SNDU8, KN_SFXF, KN_SFXU8, KN_MST, KN_FX, KN_CUSTOM, KN_ROUTE, KN_MIX };
 enum { KS_ADD, KS_EXP, KS_DIR, KS_TOGGLE };       /* a click adds step; multiplies by 2^(1 / step); +-1; flips */
 enum { F_MS, F_SMS, F_LIST, F_HZ, F_HZS, F_F1, F_MSR, F_X100, F_DB, F_PCT, F_PUMP, F_PUMPMS, F_LVL, F_EQ, F_DLYT,
        F_DLYTONE, F_DLYLO, F_TAPE, F_OCT, F_16, F_ST, F_SYNC, F_CT, F_NOTCH, F_SHAPE, F_ST1, F_TILT, F_DBF, F_RATIO, F_MS1,
        F_SDLYT, F_BPM, F_N, F_PCTN, F_HPF, F_PAN, F_SCHPF, F_SPLIT, F_SOFT };
 enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME, KC_CLOCK, KC_FACTORY, KC_CONFIRM, KC_CPU, KC_XRUNS, KC_BPSTEP, KC_BPBAR };
-enum { KA_NONE, KA_BASS, KA_DLYW, KA_LFOHAND, KA_PAD, KA_DLYLO };   /* after a turn: the bass sound live, the delay's width, a preset left */
+enum { KA_NONE, KA_BASS, KA_DLYW, KA_LFOHAND, KA_PAD, KA_DLYLO, KA_SFX };   /* after a turn: the bass/SFX sound live, the delay's width, a preset left */
 typedef struct {
     const char *name;                             /* (0: the effect's own, fx_knob_name) */
     uint8_t kind, step_kind, fmt, after, lbase;   /* lbase: F_LIST's first value */
@@ -2462,12 +2496,13 @@ typedef struct {
     const char *const *list;
 } knob_t;
 static const char *const FIT_S[2] = {"VARI", "SLICE"}, *const TAIL_S[2] = {"CUT", "RUN"}, *const MODE_S[2] = {"S950", "CLEAN"};
-static const char *const ROUTE_S[5] = {"BASS", "BRK 1", "BRK 2", "DRUMS", "PADS"};
+static const char *const ROUTE_S[6] = {"BASS", "BRK 1", "BRK 2", "DRUMS", "PADS", "NONE"};
 static const char *const CLOCK_S[2] = {"INT", "SYNC"}, *const FACT_S[2] = {"NO", "ARMED"}, *const CONF_S[2] = {"-", "TURN"};
 static const char *const SLOTQ_S[3] = {"1 BAR", "2 BARS", "4 BARS"}, *const DASH_S[1] = {"-"};
 static const char *const SHAPE_S[6] = {"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN", "FLAT"}, *const SPAN_S[6] = {"AS SET", "2 BARS", "4 BARS", "8 BARS", "16 BARS",
                                                                                             "32 BARS"};
 #define SNDOFF(f) ((uint16_t)offsetof(bass_sound_t, f))
+#define SFXOFF(f) ((uint16_t)offsetof(jfx_sound_t, f))
 #define VP(x) ((void *)(x))
 #define K_PCT(nm, kd, a, ptr) {.name = nm, .kind = kd, .fmt = F_PCT, .arg = a, .p = VP(ptr), .hi = 127, .step = 2, .nscale = 1, .nhi = 127}
 #define K_LEVEL(nm, pp) {.name = nm, .kind = KN_I32, .fmt = F_DB, .p = VP(&part[pp].db), .lo = -31, .hi = 6, .step = 1, \
@@ -2591,44 +2626,44 @@ static const knob_t KN[NPG][4] = {
                   .nscale = 10, .nhi = 60},
                  {.name = "RESTART", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&stab.p.lsync),
                   .hi = 1, .nscale = 1, .nhi = 1, .list = STAB_LSYNC_S}},
-    [PG_SFXV] = {{.name = "CUT", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_HZ, .p = VP(&sfx.p.cut), .lo = 60, .hi = 9000,
+    [PG_SFXV] = {{.name = "CUT", .kind = KN_SFXF, .step_kind = KS_EXP, .fmt = F_HZ, .after = KA_SFX, .arg = SFXOFF(cut), .lo = 60, .hi = 9000,
                   .step = 12, .nscale = 100, .nhi = 723},
                  {.name = "PITCH", .kind = KN_I32, .fmt = F_ST, .p = VP(&sfx_pitch), .lo = -24, .hi = 24, .step = 1, .nscale = 1,
                   .nlo = -24, .nhi = 24},
                  K_PCT("DELAY", KN_U8, 0, &sfx_dmix),
-                 {.name = "SWEEP", .kind = KN_F, .fmt = F_ST, .p = VP(&sfx.p.sweep), .lo = -48, .hi = 48, .step = 1, .nscale = 1,
+                 {.name = "SWEEP", .kind = KN_SFXF, .fmt = F_ST, .after = KA_SFX, .arg = SFXOFF(sweep), .lo = -48, .hi = 48, .step = 1, .nscale = 1,
                   .nlo = -48, .nhi = 48}},
-    [PG_SFX1] = {{.name = "SHAPE", .kind = KN_F, .fmt = F_SHAPE, .p = VP(&sfx.p.shape), .hi = 2, .step = 0.05f, .nscale = 50,
+    [PG_SFX1] = {{.name = "SHAPE", .kind = KN_SFXF, .fmt = F_SHAPE, .after = KA_SFX, .arg = SFXOFF(shape), .hi = 2, .step = 0.05f, .nscale = 50,
                   .nhi = 100},
-                 {.name = "TUNE", .kind = KN_F, .fmt = F_ST, .p = VP(&sfx.p.tune), .lo = -24, .hi = 48, .step = 1, .nscale = 1,
+                 {.name = "TUNE", .kind = KN_SFXF, .fmt = F_ST, .after = KA_SFX, .arg = SFXOFF(tune), .lo = -24, .hi = 48, .step = 1, .nscale = 1,
                   .nlo = -24, .nhi = 48},
-                 {.name = "NOISE", .kind = KN_F, .fmt = F_X100, .p = VP(&sfx.p.noise), .hi = 1, .step = 0.02f, .nscale = 100,
+                 {.name = "NOISE", .kind = KN_SFXF, .fmt = F_X100, .after = KA_SFX, .arg = SFXOFF(noise), .hi = 1, .step = 0.02f, .nscale = 100,
                   .nhi = 100},
-                 {.name = "CRACKLE", .kind = KN_F, .fmt = F_X100, .p = VP(&sfx.p.crackle), .hi = 1, .step = 0.02f,
+                 {.name = "CRACKLE", .kind = KN_SFXF, .fmt = F_X100, .after = KA_SFX, .arg = SFXOFF(crackle), .hi = 1, .step = 0.02f,
                   .nscale = 100, .nhi = 100}},
-    [PG_SFX2] = {{.name = "WAVE", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&sfx.p.wave), .hi = JFX_NWAVE - 1,
+    [PG_SFX2] = {{.name = "WAVE", .kind = KN_SFXU8, .step_kind = KS_DIR, .fmt = F_LIST, .after = KA_SFX, .arg = SFXOFF(wave), .hi = JFX_NWAVE - 1,
                   .nscale = 1, .nhi = JFX_NWAVE - 1, .list = JFX_WAVE_S},
-                 {.name = "RATE", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_F1, .p = VP(&sfx.p.rate), .lo = 0.1f, .hi = 30,
+                 {.name = "RATE", .kind = KN_SFXF, .step_kind = KS_EXP, .fmt = F_F1, .after = KA_SFX, .arg = SFXOFF(rate), .lo = 0.1f, .hi = 30,
                   .step = 8, .nscale = 100, .nhi = 823},
-                 {.name = "DEPTH", .kind = KN_F, .fmt = F_ST1, .p = VP(&sfx.p.depth), .hi = 24, .step = 0.5f, .nscale = 2,
+                 {.name = "DEPTH", .kind = KN_SFXF, .fmt = F_ST1, .after = KA_SFX, .arg = SFXOFF(depth), .hi = 24, .step = 0.5f, .nscale = 2,
                   .nhi = 48},
-                 {.name = "SWEEP", .kind = KN_F, .fmt = F_ST, .p = VP(&sfx.p.sweep), .lo = -48, .hi = 48, .step = 1, .nscale = 1,
+                 {.name = "SWEEP", .kind = KN_SFXF, .fmt = F_ST, .after = KA_SFX, .arg = SFXOFF(sweep), .lo = -48, .hi = 48, .step = 1, .nscale = 1,
                   .nlo = -48, .nhi = 48}},
-    [PG_SFX3] = {{.name = "CUT", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_HZ, .p = VP(&sfx.p.cut), .lo = 60, .hi = 9000,
+    [PG_SFX3] = {{.name = "CUT", .kind = KN_SFXF, .step_kind = KS_EXP, .fmt = F_HZ, .after = KA_SFX, .arg = SFXOFF(cut), .lo = 60, .hi = 9000,
                   .step = 12, .nscale = 100, .nhi = 723},
-                 {.name = "REZ", .kind = KN_F, .fmt = F_F1, .p = VP(&sfx.p.q), .lo = 0.5f, .hi = 10, .step = 0.1f, .nscale = 10,
+                 {.name = "REZ", .kind = KN_SFXF, .fmt = F_F1, .after = KA_SFX, .arg = SFXOFF(q), .lo = 0.5f, .hi = 10, .step = 0.1f, .nscale = 10,
                   .nlo = 5, .nhi = 100},
-                 {.name = "DRIVE", .kind = KN_F, .fmt = F_F1, .p = VP(&sfx.p.drive), .lo = 1, .hi = 10, .step = 0.1f,
+                 {.name = "DRIVE", .kind = KN_SFXF, .fmt = F_F1, .after = KA_SFX, .arg = SFXOFF(drive), .lo = 1, .hi = 10, .step = 0.1f,
                   .nscale = 10, .nlo = 10, .nhi = 100},
-                 {.name = "TILT", .kind = KN_F, .fmt = F_TILT, .p = VP(&sfx.p.tilt), .lo = -1, .hi = 1, .step = 0.05f,
+                 {.name = "TILT", .kind = KN_SFXF, .fmt = F_TILT, .after = KA_SFX, .arg = SFXOFF(tilt), .lo = -1, .hi = 1, .step = 0.05f,
                   .nscale = 100, .nlo = -100, .nhi = 100}},
-    [PG_SFX4] = {{.name = "ATTACK", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_MSR, .p = VP(&sfx.p.att), .lo = 0.5f,
+    [PG_SFX4] = {{.name = "ATTACK", .kind = KN_SFXF, .step_kind = KS_EXP, .fmt = F_MSR, .after = KA_SFX, .arg = SFXOFF(att), .lo = 0.5f,
                   .hi = 2000, .step = 6, .nscale = 100, .nhi = 1197},
-                 {.name = "RELEASE", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_MSR, .p = VP(&sfx.p.rel), .lo = 10, .hi = 4000,
+                 {.name = "RELEASE", .kind = KN_SFXF, .step_kind = KS_EXP, .fmt = F_MSR, .after = KA_SFX, .arg = SFXOFF(rel), .lo = 10, .hi = 4000,
                   .step = 8, .nscale = 100, .nhi = 864},
-                 {.name = "F ENV", .kind = KN_F, .fmt = F_OCT, .p = VP(&sfx.p.fenv), .hi = 6, .step = 0.1f, .nscale = 10,
+                 {.name = "F ENV", .kind = KN_SFXF, .fmt = F_OCT, .after = KA_SFX, .arg = SFXOFF(fenv), .hi = 6, .step = 0.1f, .nscale = 10,
                   .nhi = 60},
-                 {.name = "F DECAY", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_MSR, .p = VP(&sfx.p.fdec), .lo = 10,
+                 {.name = "F DECAY", .kind = KN_SFXF, .step_kind = KS_EXP, .fmt = F_MSR, .after = KA_SFX, .arg = SFXOFF(fdec), .lo = 10,
                   .hi = 3000, .step = 8, .nscale = 100, .nhi = 823}},
     [PG_SFX5] = {{.name = "THRESH", .kind = KN_F, .fmt = F_DBF, .p = VP(&sfx_comp.thr), .lo = -40, .hi = 0, .step = 1,
                   .nscale = 1, .nlo = -40, .nhi = 0},
@@ -2665,8 +2700,8 @@ static const knob_t KN[NPG][4] = {
                    .nscale = 1, .nhi = 127}},
     [PG_REVERB] = {K_FX4(FX_REV)},
     [PG_MOD] = {K_FX4(FX_MOD)},
-    [PG_LFO] = {{.name = "ROUTE", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&lfo[0].to), .hi = 4, .nscale = 1, .nhi = 4,
-                 .list = ROUTE_S},                /* BASS, BRK 1, BRK 2, DRUMS, PADS */
+    [PG_LFO] = {{.name = "ROUTE", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&lfo[0].to), .hi = LTO_NONE, .nscale = 1, .nhi = LTO_NONE,
+                 .list = ROUTE_S},                /* BASS, BRK 1, BRK 2, DRUMS, PADS, NONE */
                 {.name = "DEPTH", .kind = KN_F, .fmt = F_OCT, .p = VP(&lfo[0].oct), .hi = 6, .step = 0.1f, .nscale = 10, .nhi = 60},
                 {.name = "CUT", .kind = KN_ROUTE, .step_kind = KS_EXP, .arg = 0, .lo = 40, .nscale = 100, .nhi = 781},
                 {.name = "REZ", .kind = KN_ROUTE, .arg = 1, .nscale = 10, .nhi = 120}},
@@ -2716,8 +2751,13 @@ static const knob_t *page_knob(int i)             /* knob K(i + 1) of the page s
     return &KN[p][i];
 }
 static const knob_t KN_LFO_BREAK[2] = {           /* the drum filter's (KN_ROUTE on BRK1 / BRK2 / DRUMS) */
-    {.name = "CUT", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_HZ, .p = VP(&lfo[0].base), .lo = 40, .hi = 9000, .step = 12},
-    {.name = "REZ", .kind = KN_F, .fmt = F_F1, .p = VP(&lfo[0].q), .hi = 12, .step = 0.2f},
+    {.name = "CUT", .kind = KN_F, .step_kind = KS_EXP, .fmt = F_HZ, .p = VP(&lfo[0].base), .lo = 40, .hi = 9000, .step = 12,
+     .nscale = 100, .nhi = 781},
+    {.name = "REZ", .kind = KN_F, .fmt = F_F1, .p = VP(&lfo[0].q), .hi = 12, .step = 0.2f, .nscale = 10, .nhi = 120},
+};
+static const knob_t KN_LFO_NONE[2] = {            /* ROUTE = NONE: no filter routed, K3/K4 disabled */
+    {.name = "CUT", .fmt = F_LIST, .list = DASH_S},
+    {.name = "REZ", .fmt = F_LIST, .list = DASH_S},
 };
 static const knob_t *kn_target(const knob_t *k)  /* where a knob's value is: itself, KN_MIX strip, or KN_ROUTE filter;
                                                    * the LFO pages' (LFO 1's in the tables) on the LFO edited */
@@ -2726,7 +2766,10 @@ static const knob_t *kn_target(const knob_t *k)  /* where a knob's value is: its
     if (k->kind == KN_MIX)
         return &KN_MIX_TBL[k->arg >> 2][MIX_ORD[mix_win + (k->arg & 3u)]];
     if (k->kind == KN_ROUTE)
-        k = LE->to == LTO_BASS ? &KN[PG_BASS1][k->arg] : &KN_LFO_BREAK[k->arg];
+        k = LE->to >= LTO_NONE ? &KN_LFO_NONE[k->arg]
+          : LE->to == LTO_BASS ? &KN[PG_BASS1][k->arg]
+          : LE->to == LTO_PADS ? &KN[PG_PAD2][k->arg]
+                               : &KN_LFO_BREAK[k->arg];
     if (lfo_cur && k->p && (const uint8_t *)k->p >= (const uint8_t *)&lfo[0] && (const uint8_t *)k->p < (const uint8_t *)&lfo[1]) {
         lk = *k;
         lk.p = (uint8_t *)k->p + ((const uint8_t *)LE - (const uint8_t *)&lfo[0]);
@@ -2742,6 +2785,8 @@ static float kn_get(const knob_t *k)
     case KN_F: return *(float *)k->p;
     case KN_SNDF: return *(float *)((uint8_t *)edited() + k->arg);
     case KN_SNDU8: return (float)*((uint8_t *)edited() + k->arg);
+    case KN_SFXF: return *(float *)((uint8_t *)sfx_edited() + k->arg);
+    case KN_SFXU8: return (float)*((uint8_t *)sfx_edited() + k->arg);
     case KN_MST: return (float)master_get(MST, k->arg);
     case KN_FX: return (float)fx_kn[k->arg >> 2][k->arg & 3u];
     case KN_CUSTOM:
@@ -2812,8 +2857,10 @@ static void kn_turn(const knob_t *k, int32_t d)
         kn_custom_turn(k->arg, d);
         return;
     }
-    if (k->kind == KN_F || k->kind == KN_SNDF) {  /* (SEL held: fine, a tenth of a step; a quarter of a ratio's) */
-        float *f = k->kind == KN_F ? (float *)k->p : (float *)((uint8_t *)edited() + k->arg);
+    if (k->kind == KN_F || k->kind == KN_SNDF || k->kind == KN_SFXF) {   /* (SEL held: fine, a tenth of a step; a quarter of a ratio's) */
+        float *f = k->kind == KN_F ? (float *)k->p
+                 : k->kind == KN_SNDF ? (float *)((uint8_t *)edited() + k->arg)
+                                      : (float *)((uint8_t *)sfx_edited() + k->arg);
         *f = fclamp(k->step_kind == KS_EXP ? *f * fm_exp2f((float)d / (k->step * (sel_fine ? 4.0f : 1.0f)))
                                            : *f + k->step * (sel_fine ? 0.1f : 1.0f) * (float)d, k->lo, k->hi);
     } else {
@@ -2824,6 +2871,7 @@ static void kn_turn(const knob_t *k, int32_t d)
         case KN_I32: *(int32_t *)k->p = v; break;
         case KN_U8: *(uint8_t *)k->p = (uint8_t)v; break;
         case KN_SNDU8: *((uint8_t *)edited() + k->arg) = (uint8_t)v; break;
+        case KN_SFXU8: *((uint8_t *)sfx_edited() + k->arg) = (uint8_t)v; break;
         case KN_MST: master_set(MST, k->arg, v); break;
         case KN_FX:
             fx_kn[k->arg >> 2][k->arg & 3u] = (uint8_t)v;
@@ -2832,6 +2880,7 @@ static void kn_turn(const knob_t *k, int32_t d)
         }
     }
     if (k->after == KA_BASS) bass_live(&bass, edited());
+    else if (k->after == KA_SFX) sfx_dirty = 1;
     else if (k->after == KA_DLYW) fx_width(fxslot_at(FX_DLY), dly_width);
     else if (k->after == KA_DLYLO) fx_filter(fxslot_at(FX_DLY), dly_lo, 127), fx_filter(fxslot_at(FX_SDLY), sdly_lo, 127);
     else if (k->after == KA_LFOHAND) {
@@ -2850,7 +2899,7 @@ static uint8_t ui_dirty = 1;
 static void turn(int i, int32_t d)                /* knob K(i + 1), d clicks, on the page showing */
 {
     const knob_t *k = page_knob(i);
-    if (k->kind == KN_NONE)
+    if (kn_target(k)->kind == KN_NONE)
         return;
     kn_turn(k, d);
     act_k = (int8_t)i;
@@ -2943,7 +2992,7 @@ static void remote_apply(void)                    /* 0x55 (app_sysex), in the ma
     else if (w == 4u && a < 3u * NLFO) {          /* the LFOs: a 0 route (0..4), 1 depth (tenths of an octave), 2 preset:
                                                    * LFO 1's; 3, 4, 5 the same of LFO 2's */
         glfo_t *f = &lfo[a / 3u];
-        if (a % 3u == 0u) f->to = (uint8_t)clamp((int32_t)v, 0, 4);
+        if (a % 3u == 0u) f->to = (uint8_t)clamp((int32_t)v, 0, LTO_NONE);
         if (a % 3u == 1u) f->oct = fclamp((float)v * 0.1f, 0.0f, 6.0f);
         if (a % 3u == 2u && v < 10u) lfo_preset(f, (int)v);
     }
@@ -3365,73 +3414,75 @@ void app_input_only(void) { input(); }
 static void dly_text(int v, char *b);
 static void say_state(void)                       /* the answer to 0x10 */
 {
-    char t[96], u[16];
-    t[0] = 0; cat(t, "break "); u_text((uint32_t)(BRK->pat.now + 1), u); cat(t, u); cat(t, " "); cat(t, BRK->pat.now >= 0 ? brk_name((uint32_t)BRK->pat.now) : "-");
-    cat(t, "  next "); u_text((uint32_t)(BRK->pat.next + 1), u); cat(t, u);
-    cat(t, "  var "); u_text((uint32_t)BRK->var.now, u); cat(t, u); cat(t, " "); cat(t, BRK->var.now > 0 ? pt_kvar_name(BRK->pat.now < 0 ? 0 : BRK->pat.now, BRK->var.now - 1) : "original");
-    cat(t, "  cpu "); u_text(brk_pct, u); cat(t, u); cat(t, "% max "); u_text(brk_pct_max, u); cat(t, u); cat(t, "%");
+    char t[200], u[16];
+#define SCAT(s) cat_n(t, sizeof t, (s))
+    t[0] = 0; SCAT("break "); u_text((uint32_t)(BRK->pat.now + 1), u); SCAT(u); SCAT(" "); SCAT(BRK->pat.now >= 0 ? brk_name((uint32_t)BRK->pat.now) : "-");
+    SCAT("  next "); u_text((uint32_t)(BRK->pat.next + 1), u); SCAT(u);
+    SCAT("  var "); u_text((uint32_t)BRK->var.now, u); SCAT(u); SCAT(" "); SCAT(BRK->var.now > 0 ? pt_kvar_name(BRK->pat.now < 0 ? 0 : BRK->pat.now, BRK->var.now - 1) : "original");
+    SCAT("  cpu "); u_text(brk_pct, u); SCAT(u); SCAT("% max "); u_text(brk_pct_max, u); SCAT(u); SCAT("%");
     wire_line(t);
-    t[0] = 0; cat(t, "xf "); u_text((uint32_t)xf_ms, u); cat(t, u); cat(t, fit_slice ? "  fit slice" : "  fit vari");
-    cat(t, "  bars "); cat(t, BARS_S[bars_i]); cat(t, "  nudge "); s_text(nudge_ms, u); cat(t, u);
+    t[0] = 0; SCAT("xf "); u_text((uint32_t)xf_ms, u); SCAT(u); SCAT(fit_slice ? "  fit slice" : "  fit vari");
+    SCAT("  bars "); SCAT(BARS_S[bars_i]); SCAT("  nudge "); s_text(nudge_ms, u); SCAT(u);
     wire_line(t);
-    t[0] = 0; cat(t, "layer ");
-    if (BRK2->pat.rest || BRK2->pat.now < 0) cat(t, "rest");
-    else { u_text((uint32_t)(BRK2->pat.now + 1), u); cat(t, u); cat(t, " "); cat(t, brk_name((uint32_t)BRK2->pat.now)); }
-    cat(t, "  db "); s_text(BRK2->db, u); cat(t, u); cat(t, "  hpf ");
-    if (l2_hpf > 62.0f) { u_text((uint32_t)(l2_hpf + 0.5f), u); cat(t, u); } else cat(t, "off");
-    cat(t, "  tight "); u_text((uint32_t)l2_tight, u); cat(t, u); cat(t, "%  st "); s_text(l2_pitch, u); cat(t, u);
+    t[0] = 0; SCAT("layer ");
+    if (BRK2->pat.rest || BRK2->pat.now < 0) SCAT("rest");
+    else { u_text((uint32_t)(BRK2->pat.now + 1), u); SCAT(u); SCAT(" "); SCAT(brk_name((uint32_t)BRK2->pat.now)); }
+    SCAT("  db "); s_text(BRK2->db, u); SCAT(u); SCAT("  hpf ");
+    if (l2_hpf > 62.0f) { u_text((uint32_t)(l2_hpf + 0.5f), u); SCAT(u); } else SCAT("off");
+    SCAT("  tight "); u_text((uint32_t)l2_tight, u); SCAT(u); SCAT("%  st "); s_text(l2_pitch, u); SCAT(u);
     wire_line(t);
-    t[0] = 0; cat(t, "bass "); cat(t, pt_bass_name(BAS->pat.now)); cat(t, " / ");
-    cat(t, BASS_SOUND_NAME[bass_sound_idx(BAS->pat.now)]); cat(t, "  var "); u_text((uint32_t)BAS->var.now, u); cat(t, u);
-    cat(t, "  db "); s_text(BAS->db, u); cat(t, u); cat(t, "  cpu "); u_text(bass_pct, u); cat(t, u); cat(t, "% max ");
-    u_text(bass_pct_max, u); cat(t, u); cat(t, "%  all "); u_text(plat_cpu_pct(), u); cat(t, u); cat(t, "%");
+    t[0] = 0; SCAT("bass "); SCAT(pt_bass_name(BAS->pat.now)); SCAT(" / ");
+    SCAT(BASS_SOUND_NAME[bass_sound_idx(BAS->pat.now)]); SCAT("  var "); u_text((uint32_t)BAS->var.now, u); SCAT(u);
+    SCAT("  db "); s_text(BAS->db, u); SCAT(u); SCAT("  cpu "); u_text(bass_pct, u); SCAT(u); SCAT("% max ");
+    u_text(bass_pct_max, u); SCAT(u); SCAT("%  all "); u_text(plat_cpu_pct(), u); SCAT(u); SCAT("%");
     wire_line(t);
-    t[0] = 0; cat(t, "pads "); cat(t, part[P_PADS].pat.rest ? "rest" : pt_stab_name(part[P_PADS].pat.now));
-    cat(t, "  var "); u_text((uint32_t)part[P_PADS].var.now, u); cat(t, u);
-    cat(t, "  sound "); cat(t, stab_pre >= 0 ? STAB_SOUND_NAME[stab_pre] : "custom");
-    cat(t, "  cpu "); u_text(pads_pct, u); cat(t, u); cat(t, "% max "); u_text(pads_pct_max, u); cat(t, u); cat(t, "%");
+    t[0] = 0; SCAT("pads "); SCAT(part[P_PADS].pat.rest ? "rest" : pt_stab_name(part[P_PADS].pat.now));
+    SCAT("  var "); u_text((uint32_t)part[P_PADS].var.now, u); SCAT(u);
+    SCAT("  sound "); SCAT(stab_pre >= 0 ? STAB_SOUND_NAME[stab_pre] : "custom");
+    SCAT("  cpu "); u_text(pads_pct, u); SCAT(u); SCAT("% max "); u_text(pads_pct_max, u); SCAT(u); SCAT("%");
     wire_line(t);
-    t[0] = 0; cat(t, "sfx "); cat(t, part[P_HITS].pat.rest ? "rest" : SFX_NAME[part[P_HITS].pat.now]);
-    cat(t, "  var "); u_text((uint32_t)part[P_HITS].var.now, u); cat(t, u);
-    cat(t, "  comp "); u_text((uint32_t)(sfx_comp.gr + 0.5f), u); cat(t, u); cat(t, "dB");
-    cat(t, "  cpu "); u_text(sfx_pct, u); cat(t, u); cat(t, "% max "); u_text(sfx_pct_max, u); cat(t, u); cat(t, "%");
+    t[0] = 0; SCAT("sfx "); SCAT(part[P_HITS].pat.rest ? "rest" : SFX_NAME[part[P_HITS].pat.now]);
+    SCAT("  var "); u_text((uint32_t)part[P_HITS].var.now, u); SCAT(u);
+    SCAT("  comp "); u_text((uint32_t)(sfx_comp.gr + 0.5f), u); SCAT(u); SCAT("dB");
+    SCAT("  cpu "); u_text(sfx_pct, u); SCAT(u); SCAT("% max "); u_text(sfx_pct_max, u); SCAT(u); SCAT("%");
     wire_line(t);
-    t[0] = 0; cat(t, "fx dly "); dly_text(fx_kn[FX_DLY][0], u); cat(t, u); cat(t, " rev "); cat(t, fx_pick_name(fx_pick[FX_REV]));
-    cat(t, " mod "); cat(t, fx_pick_name(fx_pick[FX_MOD])); cat(t, "  sends");
-    { int a, b; for (a = 0; a < NPART; a++) for (b = 0; b < NFX; b++) { cat(t, " "); u_text(part[a].send[b], u); cat(t, u); } }
-    cat(t, "  cpu "); u_text(fx_pct, u); cat(t, u); cat(t, "% max "); u_text(fx_pct_max, u); cat(t, u); cat(t, "%");
+    t[0] = 0; SCAT("fx dly "); dly_text(fx_kn[FX_DLY][0], u); SCAT(u); SCAT(" rev "); SCAT(fx_pick_name(fx_pick[FX_REV]));
+    SCAT(" mod "); SCAT(fx_pick_name(fx_pick[FX_MOD])); SCAT("  sends");
+    { int a, b; for (a = 0; a < NPART; a++) for (b = 0; b < NFX; b++) { SCAT(" "); u_text(part[a].send[b], u); SCAT(u); } }
+    SCAT("  cpu "); u_text(fx_pct, u); SCAT(u); SCAT("% max "); u_text(fx_pct_max, u); SCAT(u); SCAT("%");
     wire_line(t);
     {   /* the keys held (white 1..16, black 1..11, as the panel sees them), the page, the cycles' held keys */
         static const uint8_t WK_[16] = PLAT_WHITE_KEYS, BK_[11] = PLAT_BLACK_KEYS;
         int k;
-        t[0] = 0; cat(t, "keys w");
-        for (k = 0; k < 16; k++) if (keys_seen >> WK_[k] & 1u) { cat(t, " "); u_text((uint32_t)k + 1u, u); cat(t, u); }
-        cat(t, " b");
-        for (k = 0; k < 11; k++) if (keys_seen >> BK_[k] & 1u) { cat(t, " "); u_text((uint32_t)k + 1u, u); cat(t, u); }
-        cat(t, "  page "); u_text(page, u); cat(t, u);
-        cat(t, "  set "); u_text(BRK->pat.set, u); cat(t, u); cat(t, "/"); u_text(BRK->var.set, u); cat(t, u);
-        cat(t, " "); u_text(BAS->pat.set, u); cat(t, u); cat(t, "/"); u_text(BAS->var.set, u); cat(t, u);
-        cat(t, "  mute "); u_text((uint32_t)(BRK->mute | BAS->mute << 1 | part[P_HITS].mute << 2 | part[P_PADS].mute << 3 | BRK2->mute << 4), u); cat(t, u);
-        cat(t, "  kept "); u_text((uint32_t)pre_saved, u); cat(t, u);
-        cat(t, "  xruns "); u_text(plat_xruns(), u); cat(t, u);
+        t[0] = 0; SCAT("keys w");
+        for (k = 0; k < 16; k++) if (keys_seen >> WK_[k] & 1u) { SCAT(" "); u_text((uint32_t)k + 1u, u); SCAT(u); }
+        SCAT(" b");
+        for (k = 0; k < 11; k++) if (keys_seen >> BK_[k] & 1u) { SCAT(" "); u_text((uint32_t)k + 1u, u); SCAT(u); }
+        SCAT("  page "); u_text(page, u); SCAT(u);
+        SCAT("  set "); u_text(BRK->pat.set, u); SCAT(u); SCAT("/"); u_text(BRK->var.set, u); SCAT(u);
+        SCAT(" "); u_text(BAS->pat.set, u); SCAT(u); SCAT("/"); u_text(BAS->var.set, u); SCAT(u);
+        SCAT("  mute "); u_text((uint32_t)(BRK->mute | BAS->mute << 1 | part[P_HITS].mute << 2 | part[P_PADS].mute << 3 | BRK2->mute << 4), u); SCAT(u);
+        SCAT("  kept "); u_text((uint32_t)pre_saved, u); SCAT(u);
+        SCAT("  xruns "); u_text(plat_xruns(), u); SCAT(u);
 #if FM1B_CPU2
-        cat(t, plat_cpu2_on() ? "  cpu2 on" : "  cpu2 off");
-        cat(t, " gu "); u_text((uint32_t)plat_cpu2_gave_up(), u); cat(t, u);
-        cat(t, " bad "); u_text(plat_cpu2_bad(), u); cat(t, u);
-        cat(t, " stk "); u_text(plat_cpu2_stack(), u); cat(t, u);
+        SCAT(plat_cpu2_on() ? "  cpu2 on" : "  cpu2 off");
+        SCAT(" gu "); u_text((uint32_t)plat_cpu2_gave_up(), u); SCAT(u);
+        SCAT(" bad "); u_text(plat_cpu2_bad(), u); SCAT(u);
+        SCAT(" stk "); u_text(plat_cpu2_stack(), u); SCAT(u);
 #endif
         wire_line(t);
     }
     for (int li = 0; li < NLFO; li++) {
         const glfo_t *f = &lfo[li];
-        t[0] = 0; cat(t, li ? "lfo2 " : "lfo "); cat(t, f->pre >= 0 ? LFO_PRE[f->pre].name : "custom"); cat(t, " to ");
-        cat(t, ROUTE_S[f->to < 5u ? f->to : 0u]); cat(t, " oct "); u_text((uint32_t)(f->oct * 10.0f + 0.5f), u); cat(t, u); cat(t, "/10");
+        t[0] = 0; SCAT(li ? "lfo2 " : "lfo "); SCAT(f->pre >= 0 ? LFO_PRE[f->pre].name : "custom"); SCAT(" to ");
+        SCAT(ROUTE_S[f->to < NLTO ? f->to : 0u]); SCAT(" oct "); u_text((uint32_t)(f->oct * 10.0f + 0.5f), u); SCAT(u); SCAT("/10");
         wire_line(t);
     }
-    t[0] = 0; cat(t, mc_is_internal() ? "int " : "sync "); cat(t, mc_running() ? "run" : "stop"); cat(t, "  bpm "); u_text((uint32_t)(mc_bpm() * 10.0f + 0.5f), u);
-    cat(t, u); cat(t, "/10  tick "); s_text(shown_tick, u); cat(t, u); cat(t, "  clocks "); u_text(mc_count(0), u); cat(t, u);
+    t[0] = 0; SCAT(mc_is_internal() ? "int " : "sync "); SCAT(mc_running() ? "run" : "stop"); SCAT("  bpm "); u_text((uint32_t)(mc_bpm() * 10.0f + 0.5f), u);
+    SCAT(u); SCAT("/10  tick "); s_text(shown_tick, u); SCAT(u); SCAT("  clocks "); u_text(mc_count(0), u); SCAT(u);
     wire_line(t);
     wire_end();
+#undef SCAT
 }
 
 
@@ -3507,7 +3558,7 @@ static void box(int i, char *name, char *val, int32_t *num, int32_t *lo, int32_t
     const knob_t *k = page_knob(i), *t = kn_target(k);
     float v = kn_get(t);
     char u[16];
-    if (k->kind == KN_MIX)
+    if (k->kind == KN_MIX || k->kind == KN_ROUTE)
         k = t;
     name[0] = 'K'; name[1] = (char)('1' + i); name[2] = ' '; name[3] = 0;
     if (k->name) cat(name, k->name);
@@ -3556,7 +3607,7 @@ static uint16_t sec_color(int sc)
     case SC_HITS:  return COL_SFX;
     case SC_PADS:  return COL_PADS;
     case SC_FX:    return COL_FX;
-    case SC_LFO:   return LE->to == LTO_BREAK ? COL_BREAK : LE->to == LTO_BRK2 ? COL_LAYER : LE->to == LTO_DRUMS ? COL_ARM : LE->to == LTO_PADS ? COL_PADS : COL_LFO;
+    case SC_LFO:   return LE->to >= LTO_NONE ? COL_TEXT_MID : LE->to == LTO_BREAK ? COL_BREAK : LE->to == LTO_BRK2 ? COL_LAYER : LE->to == LTO_DRUMS ? COL_ARM : LE->to == LTO_PADS ? COL_PADS : COL_LFO;
     default:       return COL_MASTER;
     }
 }
@@ -3654,8 +3705,7 @@ static void draw_freq_grid(int32_t x0, int32_t w, int32_t h, int32_t y0db)
 }
 
 /* the waveform: each column's lowest and highest sample, from the break playing (worked out when it changes) */
-static int8_t wv_lo[240], wv_hi[240];
-static int8_t wv_for = -1;
+static int8_t wv_lo[240] PLAT_POOL, wv_hi[240] PLAT_POOL;
 static uint8_t wv_buf;
 static void wave_peaks(void)
 {
@@ -3678,7 +3728,6 @@ static void wave_peaks(void)
     wv_buf = play_b;
 }
 static int8_t wv2_lo[240] PLAT_POOL, wv2_hi[240] PLAT_POOL;
-static int8_t wv2_for = -1;
 static uint8_t wv2_buf;
 static void wave_peaks2(void)
 {
@@ -4336,7 +4385,7 @@ static float osc_view(int w, float p)
     p -= fm_floorf(p);
     return w == 0 ? fm_sin_turns(p) : w == 1 ? 2.0f * p - 1.0f : (p < 0.5f ? 1.0f : -1.0f);
 }
-static float notch_hist[120];
+static uint16_t notch_hist[120] PLAT_POOL;
 static uint32_t notch_w;
 static void draw_pad_viz(void)
 {
@@ -4425,13 +4474,13 @@ static void draw_pad_viz(void)
         uint32_t i;
         if (plat_ms() - at >= 25u) {
             at = plat_ms();
-            notch_hist[notch_w] = p->notch >= 100.0f ? stab.shown_notch : 0.0f;
+            notch_hist[notch_w] = p->notch >= 100.0f ? (uint16_t)(stab.shown_notch + 0.5f) : 0u;
             notch_w = (notch_w + 1u) % 120u;
         }
         for (x = 0; x < 240; x += 30)
             cv_rect(x, 0, 1, 134, COL_GRID);
         for (i = 0; i < 120u; i++) {
-            float hz = notch_hist[(notch_w + i) % 120u];
+            float hz = (float)notch_hist[(notch_w + i) % 120u];
             if (hz <= 0.0f) continue;
             y = clamp(128 - (int32_t)(fm_log2f(fclamp(hz, 40.0f, 16000.0f) * (1.0f / 40.0f)) * (122.0f / 8.643856f)), 6, 128);
             cv_rect((int32_t)i * 2, y - 2, 3, 5, i == 119u ? COL_PADS : COL_TEXT_HI);
@@ -4500,7 +4549,7 @@ static void draw_sfx_view(void)
 
 static void draw_sfx_viz(void)
 {
-    const jfx_sound_t *p = &sfx.p;
+    const jfx_sound_t *p = sfx_edited();
     int32_t x, y, py = 0;
     cv_begin(240, 134, COL_BG);
     if (page == PG_SFX1) {
@@ -4974,41 +5023,47 @@ static void draw_fx_edit(void)
 static void draw_lfo_stage(void)
 {
     const glfo_t *f = LE;
-    float sw = f->shown_w;
+    int is_off = f->to >= LTO_NONE;
+    float sw = is_off ? 0.0f : f->shown_w;
+    float pos = is_off ? -1.0f : lfo_shown_pos;
     int L[3], tot, k, x;
     lens(&f->c, L);
     tot = L[0] + L[1] + L[2];
     cv_begin(240, 134, COL_BG);
-    if (page == PG_LFO) {                         /* LFO OUT: Left routed filter, Right mini 3-stage cycle */
-        float base = f->to == LTO_PADS ? stab.p.cut : f->to != LTO_BASS ? f->base : edited()->cut;
-        float qv = f->to == LTO_PADS ? stab.p.q : f->to != LTO_BASS ? fclamp(f->q, 0.5f, 12.0f)
-                                                                     : fm_exp2f(edited()->q * (1.0f / 6.0206f));
-        float top = fm_minf(base * fm_exp2f(f->oct), 18000.0f);
-        float live = fm_minf(base * fm_exp2f(f->oct * sw), 18000.0f);
-        int32_t py = 0;
+    if (page == PG_LFO) {                         /* LFO OUT: Left routed filter (or OFF), Right mini 3-stage cycle */
         draw_freq_grid(0, 144, 134, 44);
-        for (k = 0; k < 3; k++) {
-            float fc = k == 0 ? top : k == 1 ? base : live;
-            uint16_t c = k == 0 ? COL_GRID_BAR : k == 1 ? COL_TEXT_HI : sec_color(SC_LFO);
-            for (x = 0; x < 144; x += 2) {
-                float fq = 30.0f * fm_exp2f((float)x * (9.228819f / 143.0f));
-                float db = fclamp(lp_db(fq, fc, qv), -48.0f, 24.0f);
-                int32_t y = clamp(44 - (int32_t)(db * 1.8f), 4, 130);
-                if (x == 0) py = y;
-                vline(x, py, y, c);
-                py = y;
+        if (is_off) {
+            cv_text((144 - text_w(&FONT_M, "LFO OFF")) / 2, 54, &FONT_M, "LFO OFF", COL_TEXT_DIM);
+        } else {
+            float base = f->to == LTO_PADS ? stab.p.cut : f->to != LTO_BASS ? f->base : edited()->cut;
+            float qv = f->to == LTO_PADS ? stab.p.q : f->to != LTO_BASS ? fclamp(f->q, 0.5f, 12.0f)
+                                                                         : fm_exp2f(edited()->q * (1.0f / 6.0206f));
+            float top = fm_minf(base * fm_exp2f(f->oct), 18000.0f);
+            float live = fm_minf(base * fm_exp2f(f->oct * sw), 18000.0f);
+            int32_t py = 0;
+            for (k = 0; k < 3; k++) {
+                float fc = k == 0 ? top : k == 1 ? base : live;
+                uint16_t c = k == 0 ? COL_GRID_BAR : k == 1 ? COL_TEXT_HI : sec_color(SC_LFO);
+                for (x = 0; x < 144; x += 2) {
+                    float fq = 30.0f * fm_exp2f((float)x * (9.228819f / 143.0f));
+                    float db = fclamp(lp_db(fq, fc, qv), -48.0f, 24.0f);
+                    int32_t y = clamp(44 - (int32_t)(db * 1.8f), 4, 130);
+                    if (x == 0) py = y;
+                    vline(x, py, y, c);
+                    py = y;
+                }
             }
         }
         cv_rect(147, 4, 1, 126, COL_BORDER);
-        draw_lfo_curve(&f->c, lfo_shown_pos, sw, (int)f->k, 150, 88, 6, 122, -1);
+        draw_lfo_curve(&f->c, pos, sw, (int)f->k, 150, 88, 6, 122, -1);
     } else {                                      /* PG_LFOV or PG_ST1..3 */
         int focus = page == PG_LFOV ? -1 : (int)(page - PG_ST1);
-        draw_lfo_curve(&f->c, lfo_shown_pos, sw, (int)f->k, 0, 240, 2, 104, focus);
+        draw_lfo_curve(&f->c, pos, sw, (int)f->k, 0, 240, 2, 104, focus);
         for (k = 0, x = 0; k < 3; k++) {
             int32_t w = L[k] * 240 / tot;
             const char *rt = LFO_S[f->c.l[k] % BASS_NLFO];
             const felucca_font_t *fn = text_w(&FONT_B, rt) <= w - 2 ? &FONT_B : &FONT_XS;
-            int is_on = focus >= 0 ? (k == focus) : (lfo_shown_pos >= 0.0f && k == (int)f->k);
+            int is_on = focus >= 0 ? (k == focus) : (pos >= 0.0f && k == (int)f->k);
             cv_text(x + (w - text_w(fn, rt)) / 2, 110, fn, rt, (focus < 0 || k == focus) ? LFO_ST_COL[k] : COL_TEXT_DIM);
             if (is_on)
                 cv_rect(x + 4, 129, w > 8 ? w - 8 : w, 3, LFO_ST_COL[k]);
@@ -5099,7 +5154,7 @@ static void draw_page(void)
             f1_text(p->nrate, ctx_r); cat(ctx_r, "HZ");
         }
     } else if (sc == SC_HITS) {
-        const jfx_sound_t *p = &sfx.p;
+        const jfx_sound_t *p = sfx_edited();
         if (page == PG_SFXV) {
             cat(ctx_l, part[P_HITS].var.now > 0 ? JFX_VAR_NAME[part[P_HITS].var.now - 1] : "ORIG");
             cat(ctx_r, "DLY "); pct_text(sfx_dmix, u); cat(ctx_r, u);
@@ -5155,8 +5210,13 @@ static void draw_page(void)
         } else if (page == PG_REVERB) { cat(ctx_l, "PRE MODE"); upper(fx_pick_name(fx_pick[FX_REV]), ctx_r); }
         else { cat(ctx_l, "PRE TYPE"); upper(fx_pick_name(fx_pick[FX_MOD]), ctx_r); }
     } else if (sc == SC_LFO) {
-        cat(ctx_l, lfo_cur ? "LFO 2 TO " : "LFO 1 TO "); cat(ctx_l, ROUTE_S[LE->to < 5u ? LE->to : 0u]);
-        if (LE->oct > 0.0f) { f1_text(LE->oct, ctx_r); cat(ctx_r, " OCT"); } else cat(ctx_r, "OFF");
+        if (LE->to >= LTO_NONE) {
+            cat(ctx_l, lfo_cur ? "LFO 2 OFF" : "LFO 1 OFF");
+            cat(ctx_r, "OFF");
+        } else {
+            cat(ctx_l, lfo_cur ? "LFO 2 TO " : "LFO 1 TO "); cat(ctx_l, ROUTE_S[LE->to]);
+            if (LE->oct > 0.0f) { f1_text(LE->oct, ctx_r); cat(ctx_r, " OCT"); } else cat(ctx_r, "OFF");
+        }
     }
 
     /* Draw Z3 Stage FIRST (y = 52..195) so an active 62px Top Ribbon cleanly overlaps only Z3's top 10px breathing pad */
@@ -5448,9 +5508,9 @@ static void draw_home(void)
             cat(t, "+"); upper(brk_name((uint32_t)BRK2->pat.now), u); cat(t, u);
             bc = BRK2->mute ? COL_TEXT_DIM : COL_BG;
             bg = BRK2->mute ? COL_SURF2 : COL_LAYER;
-        } else if (lfo[0].oct > 0.0f || lfo[1].oct > 0.0f) {   /* (LFO 1's, else LFO 2's) */
+        } else if ((lfo[0].to < LTO_NONE && lfo[0].oct > 0.0f) || (lfo[1].to < LTO_NONE && lfo[1].oct > 0.0f)) {   /* (LFO 1's, else LFO 2's) */
             static const char *const LS[5] = {"LFO>BAS", "LFO>B1", "LFO>B2", "LFO>DRM", "LFO>PAD"};
-            const glfo_t *f = lfo[0].oct > 0.0f ? &lfo[0] : &lfo[1];
+            const glfo_t *f = (lfo[0].to < LTO_NONE && lfo[0].oct > 0.0f) ? &lfo[0] : &lfo[1];
             cat(t, LS[f->to < 5u ? f->to : 0u]);
             bc = COL_ARM;
         } else if (BRK->var.now > 0 && b >= 0) {
@@ -5645,7 +5705,7 @@ static void brkb_restage(void)                    /* the breaks playing, from th
     int cur2 = BRK2->pat.now;
     BRK->pat.next = -1; BRK->pat.now = -1;
     BRK2->pat.next = -1; BRK2->pat.now = -1;
-    stage_owner = -1; pend_ready = 0; pend2_ready = 0;
+    stage_owner = -1; pend_ready = 0; pend2_ready = 0; stage_turn = 0;
     choose((uint32_t)cur);
     if (cur2 >= 0 && !BRK2->pat.rest) choose2((uint32_t)cur2);
     wv_for = -1; wv2_for = -1;
@@ -5778,8 +5838,20 @@ int app_expect(const char *what, int *got)
         *got = lfo_cur;
     else if (!strcmp(what, "basscut"))
         *got = (int)(edited()->cut + 0.5f);
+    else if (!strcmp(what, "padcut"))
+        *got = (int)(stab.p.cut + 0.5f);
+    else if (!strcmp(what, "padrez"))
+        *got = (int)(stab.p.q * 10.0f + 0.5f);
+    else if (!strcmp(what, "sfxcut"))
+        *got = (int)(sfx_edited()->cut + 0.5f);
     else if (!strcmp(what, "lfocut"))
         *got = (int)(LE->base + 0.5f);
+    else if (!strcmp(what, "bassxmul"))
+        *got = (int)(bass.xmul * 1000.0f + 0.5f);
+    else if (!strcmp(what, "padlfooct"))
+        *got = (int)(stab.xoct * 1000.0f + 0.5f);
+    else if (!strcmp(what, "lfobrk1hz"))
+        *got = (int)(lfo_shown_hz[0] + 0.5f);
     else if (!strcmp(what, "lfopre"))
         *got = LE->pre;
     else if (!strcmp(what, "page"))

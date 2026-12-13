@@ -429,6 +429,7 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
     float rel = p->rel * 0.001f, q = fm_clampf(p->q, 0.5f, 12.0f), inv_q = 1.0f / q;
     float drv_c = fm_clampf(p->drive, 1.0f, 10.0f);
     int notch_on = p->notch >= 100.0f, synced = sync > 1.01f;
+    float spt0, lph_denom, lph_inc16;
     if (drv_c != v->last_drive) {
         v->drv.k = fm_maxf(drv_c, 0.01f);
         v->drv.norm = 1.0f / stab_tanhf(v->drv.k);
@@ -441,6 +442,9 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
         v->hl = v->hr = 0.0f;
         return;
     }
+    spt0 = v->spt > 1.0f ? v->spt : FX_FS * 60.0f / (170.0f * 24.0f);
+    lph_denom = spt0 * (float)STAB_LRATE_TK[p->lrate % STAB_NLRATES];
+    lph_inc16 = (float)ST_K / lph_denom;
     for (o = 0; o < n; o += ST_K) {
         uint32_t m = n - o < ST_K ? n - o : ST_K, h = m / 2u;
         float mix_l[ST_K / 2u], mix_r[ST_K / 2u], xl[ST_K / 2u], xr[ST_K / 2u];
@@ -458,8 +462,8 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
         v->nz += (v->nzt - v->nz) * fm_minf(1.0f, p->nrate * (float)m * (4.0f / FX_FS));
         {   /* the LFO: on by its share of a cycle (stopped: at the last tempo), smoothed a little (the square's and
              * random's steps: no clicks) */
-            float spt = v->spt > 1.0f ? v->spt : FX_FS * 60.0f / (170.0f * 24.0f), l;
-            v->lph += (float)m / (spt * (float)STAB_LRATE_TK[p->lrate % STAB_NLRATES]);
+            float l;
+            v->lph += m == ST_K ? lph_inc16 : (float)m / lph_denom;
             if (v->lph >= 1.0f) {
                 v->lph -= 1.0f;
                 if (v->lph >= 1.0f)
@@ -546,16 +550,16 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
                         av += (ato - av) * k2;
                         hp = (xl[j] - fr * fs1 - fg * fs1 - fs2) * fh;
                         bp = fg * hp + fs1;
-                        fs1 = fm_flush(fg * hp + bp);
+                        fs1 = fg * hp + bp;
                         lp = fg * bp + fs2;
-                        fs2 = fm_flush(fg * bp + lp);
+                        fs2 = fg * bp + lp;
                         mix_l[j] += lp * av;
 
                         hp = (xr[j] - fr * rs1 - fg * rs1 - rs2) * fh;
                         bp = fg * hp + rs1;
-                        rs1 = fm_flush(fg * hp + bp);
+                        rs1 = fg * hp + bp;
                         lp = fg * bp + rs2;
-                        rs2 = fm_flush(fg * bp + lp);
+                        rs2 = fg * bp + lp;
                         mix_r[j] += lp * av;
                     }
                     s->amp.v = av;
@@ -567,16 +571,16 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
                         float hp, bp, lp;
                         hp = (xl[j] - fr * fs1 - fg * fs1 - fs2) * fh;
                         bp = fg * hp + fs1;
-                        fs1 = fm_flush(fg * hp + bp);
+                        fs1 = fg * hp + bp;
                         lp = fg * bp + fs2;
-                        fs2 = fm_flush(fg * bp + lp);
+                        fs2 = fg * bp + lp;
                         mix_l[j] += lp * av;
 
                         hp = (xr[j] - fr * rs1 - fg * rs1 - rs2) * fh;
                         bp = fg * hp + rs1;
-                        rs1 = fm_flush(fg * hp + bp);
+                        rs1 = fg * hp + bp;
                         lp = fg * bp + rs2;
-                        rs2 = fm_flush(fg * bp + lp);
+                        rs2 = fg * bp + lp;
                         mix_r[j] += lp * av;
                     }
                     a = av;
@@ -587,22 +591,22 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
                         e = env_tick(&s->amp);
                         hp = (xl[j] - fr * fs1 - fg * fs1 - fs2) * fh;
                         bp = fg * hp + fs1;
-                        fs1 = fm_flush(fg * hp + bp);
+                        fs1 = fg * hp + bp;
                         lp = fg * bp + fs2;
-                        fs2 = fm_flush(fg * bp + lp);
+                        fs2 = fg * bp + lp;
                         mix_l[j] += lp * e;
 
                         hp = (xr[j] - fr * rs1 - fg * rs1 - rs2) * fh;
                         bp = fg * hp + rs1;
-                        rs1 = fm_flush(fg * hp + bp);
+                        rs1 = fg * hp + bp;
                         lp = fg * bp + rs2;
-                        rs2 = fm_flush(fg * bp + lp);
+                        rs2 = fg * bp + lp;
                         mix_r[j] += lp * e;
                         a = e;
                     }
                 }
-                s->flt.s1 = fs1; s->flt.s2 = fs2;
-                s->flt_r.s1 = rs1; s->flt_r.s2 = rs2;
+                s->flt.s1 = fm_flush(fs1); s->flt.s2 = fm_flush(fs2);
+                s->flt_r.s1 = fm_flush(rs1); s->flt_r.s2 = fm_flush(rs2);
             }
             if (!s->gate && s->amp.seg == 0 && s->amp.v < 1e-3f)   /* (-60 dB: let go; its CPU back) */
                 s->on = 0;
@@ -636,20 +640,20 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
                 float hp, bp, lp;
                 hp = (mix_l[j] - nr * ns1 - ng * ns1 - ns2) * nh;
                 bp = ng * hp + ns1;
-                ns1 = fm_flush(ng * hp + bp);
+                ns1 = ng * hp + bp;
                 lp = ng * bp + ns2;
-                ns2 = fm_flush(ng * bp + lp);
+                ns2 = ng * bp + lp;
                 mix_l[j] = lp + hp;
 
                 hp = (mix_r[j] - nr * nrs1 - ng * nrs1 - nrs2) * nh;
                 bp = ng * hp + nrs1;
-                nrs1 = fm_flush(ng * hp + bp);
+                nrs1 = ng * hp + bp;
                 lp = ng * bp + nrs2;
-                nrs2 = fm_flush(ng * bp + lp);
+                nrs2 = ng * bp + lp;
                 mix_r[j] = lp + hp;
             }
-            v->notch.s1 = ns1; v->notch.s2 = ns2;
-            v->notch_r.s1 = nrs1; v->notch_r.s2 = nrs2;
+            v->notch.s1 = fm_flush(ns1); v->notch.s2 = fm_flush(ns2);
+            v->notch_r.s1 = fm_flush(nrs1); v->notch_r.s2 = fm_flush(nrs2);
         }
         {   /* Juno-106 / JV-1080 style stereo ensemble chorus: quadrature 0.45 Hz LFO, 1.9..5.0 ms taps at 22.05 kHz */
             const float ens_s = fm_sin_turns(v->ens_ph);
@@ -658,6 +662,9 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
             const float dk = v->drv.k, dnorm = v->drv.norm;
             float dl = 76.0f + 34.0f * ens_s, dr = 76.0f - 34.0f * ens_c;
             float ddl = ens_w * ens_c, ddr = ens_w * ens_s;
+            float dc_x1 = v->dc.x1, dc_y1 = v->dc.y1, dcr_x1 = v->dc_r.x1, dcr_y1 = v->dc_r.y1;
+            float air_l = v->air_l, air_r = v->air_r, hl = v->hl, hr = v->hr;
+            int16_t *ens_l = v->ens_l, *ens_r = v->ens_r;
             uint8_t w = v->ens_w;
             v->ens_ph += 0.45f * (float)m * (1.0f / FX_FS);
             if (v->ens_ph >= 1.0f)
@@ -667,23 +674,27 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
                 uint32_t di;
                 uint8_t i0, i1;
                 float fr;
-                yl = stab_tanhf(dk * stab_hpf(&v->dc, yl)) * dnorm;
-                yr = stab_tanhf(dk * stab_hpf(&v->dc_r, yr)) * dnorm;
+                dc_y1 = 0.915f * (dc_y1 + yl - dc_x1);
+                dc_x1 = yl;
+                dcr_y1 = 0.915f * (dcr_y1 + yr - dcr_x1);
+                dcr_x1 = yr;
+                yl = stab_tanhf(dk * dc_y1) * dnorm;
+                yr = stab_tanhf(dk * dcr_y1) * dnorm;
 
-                v->ens_l[w] = (int16_t)fm_clampf(yl * 16384.0f, -32767.0f, 32767.0f);
-                v->ens_r[w] = (int16_t)fm_clampf(yr * 16384.0f, -32767.0f, 32767.0f);
+                ens_l[w] = (int16_t)fm_clampf(yl * 16384.0f, -32767.0f, 32767.0f);
+                ens_r[w] = (int16_t)fm_clampf(yr * 16384.0f, -32767.0f, 32767.0f);
 
                 di = (uint32_t)dl;
                 fr = dl - (float)di;
                 i0 = (uint8_t)((w - di) & (STAB_ENS_N - 1u));
                 i1 = (uint8_t)((i0 - 1u) & (STAB_ENS_N - 1u));
-                wl = ((float)v->ens_l[i0] + fr * (float)(v->ens_l[i1] - v->ens_l[i0])) * (1.0f / 16384.0f);
+                wl = ((float)ens_l[i0] + fr * (float)(ens_l[i1] - ens_l[i0])) * (1.0f / 16384.0f);
 
                 di = (uint32_t)dr;
                 fr = dr - (float)di;
                 i0 = (uint8_t)((w - di) & (STAB_ENS_N - 1u));
                 i1 = (uint8_t)((i0 - 1u) & (STAB_ENS_N - 1u));
-                wr = ((float)v->ens_r[i0] + fr * (float)(v->ens_r[i1] - v->ens_r[i0])) * (1.0f / 16384.0f);
+                wr = ((float)ens_r[i0] + fr * (float)(ens_r[i1] - ens_r[i0])) * (1.0f / 16384.0f);
 
                 w = (uint8_t)((w + 1u) & (STAB_ENS_N - 1u));
                 dl += ddl;
@@ -694,19 +705,23 @@ void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n)
                 yr = (0.82f * yr + 0.24f * wl) * gain;
 
                 /* 1-pole high-frequency air shelf (+2.5..+2.9 dB at 4..10 kHz) to counter 2x linear upsample droop */
-                v->air_l = fm_flush(v->air_l + 0.45f * (yl - v->air_l));
-                v->air_r = fm_flush(v->air_r + 0.45f * (yr - v->air_r));
-                yl += 0.55f * (yl - v->air_l);
-                yr += 0.55f * (yr - v->air_r);
+                air_l += 0.45f * (yl - air_l);
+                air_r += 0.45f * (yr - air_r);
+                yl += 0.55f * (yl - air_l);
+                yr += 0.55f * (yr - air_r);
 
-                out_l[o + 2u * j] = 0.5f * (v->hl + yl);
+                out_l[o + 2u * j] = 0.5f * (hl + yl);
                 out_l[o + 2u * j + 1u] = yl;
-                v->hl = yl;
+                hl = yl;
 
-                out_r[o + 2u * j] = 0.5f * (v->hr + yr);
+                out_r[o + 2u * j] = 0.5f * (hr + yr);
                 out_r[o + 2u * j + 1u] = yr;
-                v->hr = yr;
+                hr = yr;
             }
+            v->dc.x1 = dc_x1; v->dc.y1 = fm_flush(dc_y1);
+            v->dc_r.x1 = dcr_x1; v->dc_r.y1 = fm_flush(dcr_y1);
+            v->air_l = fm_flush(air_l); v->air_r = fm_flush(air_r);
+            v->hl = hl; v->hr = hr;
             v->ens_w = w;
         }
         if (v->v[0].on || v->v[1].on || v->v[2].on)

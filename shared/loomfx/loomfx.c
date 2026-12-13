@@ -1385,7 +1385,7 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
                 }
                 if (pump > pmax)
                     pmax = pump;
-                pg_step = (fm_db2lin(-pump) - pg) * (1.0f / MST_CR);
+                pg_step = ((pump > 0.0f ? fm_db2lin(-pump) : 1.0f) - pg) * (1.0f / MST_CR);
                 pcr = MST_CR;
             }
             pcr--;
@@ -1441,7 +1441,7 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
                 if (gr > grmax)
                     grmax = gr;
                 if (cr == 0) {
-                    g_step = (makeup * fm_db2lin(-gr) - g_lin) * (1.0f / MST_CR);
+                    g_step = ((gr > 0.0f ? makeup * fm_db2lin(-gr) : makeup) - g_lin) * (1.0f / MST_CR);
                     cr = MST_CR;
                 }
                 cr--;
@@ -1462,9 +1462,12 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
                     inv_env = a > 0.8f ? r : 0.0f;
                 } else if (hold) {
                     hold--;
-                } else {
+                } else if (env > 0.8f) {
                     env *= 0.99985f;
                     inv_env *= 1.0001500225f;
+                } else {
+                    env = fm_flush(env * 0.99985f);
+                    inv_env = 0.0f;
                 }
                 w = env > 0.8f ? 0.8f * inv_env : 1.0f;
                 gain += (w - gain) * (w < gain ? (5.0f / MST_LA) : 0.002f);
@@ -1486,7 +1489,7 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
         m->ms = ms;
         m->sc_z[0] = fm_flush(sc0); m->sc_z[1] = fm_flush(sc1); m->sc_z[2] = fm_flush(sc2); m->sc_z[3] = fm_flush(sc3);
         m->want = want;
-        m->gr = gr;
+        m->gr = fm_flush(gr);
         m->g_lin = g_lin;
         m->g_step = g_step;
         m->env = env;
@@ -1499,6 +1502,6 @@ void master_process(master_t *m, float *perc_l, float *perc_r, float *mel_l, flo
     m->gp_c = gp;
     m->gm_c = gm;
     m->lev_c = lev;
-    m->gr_view = grmax > m->gr_view ? grmax : m->gr_view * 0.93f;
-    m->pump_view = pmax > m->pump_view ? pmax : m->pump_view * 0.93f;
+    m->gr_view = grmax > m->gr_view ? grmax : fm_flush(m->gr_view * 0.93f);
+    m->pump_view = pmax > m->pump_view ? pmax : fm_flush(m->pump_view * 0.93f);
 }

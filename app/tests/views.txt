@@ -11,7 +11,7 @@ wait 200
 expect page 2
 tap EDIT
 wait 150
-expect page 38
+expect page 39
 tap EDIT
 wait 1500
 expect page 4
@@ -40,9 +40,9 @@ turn K1 30
 turn K2 25
 wait 2500
 shot v4_fx.png
-turn ALGO 5
+turn ALGO 6
 wait 200
-expect page 29
+expect page 30
 turn ALGO 1
 wait 200
 expect page 24

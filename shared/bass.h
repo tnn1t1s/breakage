@@ -82,6 +82,8 @@ typedef struct {
     bass_env_t fenv, amp;
     float gain;                           /* the level, linear */
     float qlin, inv_q;                    /* the filter's Q (linear) and cached 1 / clamp(Q, 0.5, 40) */
+    float c_drive, c_q;                   /* cached drive & Q (updated atomically in audio thread) */
+    uint8_t c_ftype;
     float tc1ms;
     float xmul;                           /* the outside LFOs' factor on the cutoff (1: none; Breakage's LFO 1 + 2) */
     /* the sequencer */
@@ -90,7 +92,7 @@ typedef struct {
     volatile int8_t shift;                /* semitones on the line's notes (an octave key: 0 none) */
     int32_t last16;                       /* the 16th last played (-1: none yet) */
     uint32_t off_at, now, last_end;       /* samples: the release of the note playing, the time, its end */
-    uint8_t playing;
+    uint8_t playing, has_last;
     volatile float shown_cut;             /* live modulated cutoff Hz (for UI visualizers) */
 } bass_t;
 
