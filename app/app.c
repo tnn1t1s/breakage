@@ -644,6 +644,48 @@ static uint8_t stab_pc_chord(int pc, uint8_t orig)
     }
     return (uint8_t)(maj ? C_SUS2 : C_MIN);
 }
+/* the pads' key when they follow the bass: F minor with the flat 9 (Gb) and the Dorian 6th (D); semitones from F */
+#define PAD_KEY ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) | (1u << 9) | (1u << 10))
+static int stab_in_key(int rpc, uint8_t ch)
+{
+    const stab_chord_t *c = stab_chord_at(ch);
+    int i;
+    for (i = 0; i < (int)c->n; i++)
+        if (!(PAD_KEY >> (((rpc + c->st[i]) % 12 + 12) % 12) & 1u))
+            return 0;
+    return 1;
+}
+static int stab_nearest(int rpc, int bp, uint8_t orig, uint8_t *out)   /* the root it found (rpc or bp), or -1 */
+{
+    static const uint8_t TRY[] = {C_MIN9, C_MAJ9, C_MIN7, C_MAJ7, C_MIN11, C_DOM9, C_7SUS4, C_MIN69, C_SUS2, C_MIN,
+                                  C_4THS};
+    int n = stab_chord_at(orig)->n, pass, ri, k;
+    for (pass = 0; pass < 2; pass++)              /* the same number of notes first, then any */
+        for (ri = 0; ri < 2; ri++) {
+            int r = ri ? bp : rpc;
+            for (k = 0; k < (int)sizeof TRY; k++)
+                if ((pass || stab_chord_at(TRY[k])->n == n) && stab_chord_fits(r, TRY[k], bp) && stab_in_key(r, TRY[k])) {
+                    *out = TRY[k];
+                    return r;
+                }
+        }
+    return -1;
+}
+static void stab_keep_key(stab_ev_t *ev, uint32_t ne)   /* no bass to follow: the chords as written, kept in key */
+{
+    uint32_t i;
+    for (i = 0; i < ne; i++) {
+        stab_ev_t *e = &ev[i];
+        int rpc = ((int)e->root % 12 + 12) % 12;
+        uint8_t c1;
+        if (e->chord >= STAB_NCHORDS || stab_in_key(rpc, e->chord))
+            continue;
+        if (stab_nearest(rpc, rpc, e->chord, &c1) < 0)
+            e->vel = 0;
+        else
+            e->chord = c1;
+    }
+}
 static void stab_harmonize(stab_ev_t *ev, uint32_t ne, const bass_note_t *bn, uint32_t nb)
 {
     int8_t bpc[32];
@@ -680,14 +722,26 @@ static void stab_harmonize(stab_ev_t *ev, uint32_t ne, const bass_note_t *bn, ui
         uint8_t ch = e->chord, k;
         if (ch >= STAB_NCHORDS)                   /* a pattern bank's own chord: voiced as written, never harmonized */
             continue;
-        if (!stab_chord_fits(rpc, ch, bp)) {
+        if (!stab_chord_fits(rpc, ch, bp) || !stab_in_key(rpc, ch)) {
             uint8_t c1 = stab_pc_chord(rpc, ch);
-            if (stab_chord_fits(rpc, c1, bp)) {
+            if (stab_chord_fits(rpc, c1, bp) && stab_in_key(rpc, c1)) {
                 ch = c1;
-            } else {
+            } else if (stab_chord_fits(bp, stab_pc_chord(bp, ch), bp) && stab_in_key(bp, stab_pc_chord(bp, ch))) {
                 e->root = (int8_t)(bp + oct);
                 rpc = bp;
                 ch = stab_pc_chord(bp, ch);
+            } else {                              /* the nearest chord on the written root, then on the bass, that
+                                                   * fits the bass and keeps to the key; none: this chord rests */
+                int r2 = stab_nearest(rpc, bp, ch, &c1);
+                if (r2 < 0) {
+                    e->vel = 0;
+                    continue;
+                }
+                if (r2 != rpc) {
+                    e->root = (int8_t)(r2 + oct);
+                    rpc = r2;
+                }
+                ch = c1;
             }
             e->chord = ch;
         }
@@ -722,6 +776,8 @@ static void stab_follow_snap(int32_t l, int32_t v, int32_t bl, int32_t bv, int b
     ne = stab_vary(pt_stab(l), pt_stab_n(l), v, stab_ev);
     if (bass_on && bl >= 0 && bl < (int32_t)BASS_LINES && bv >= 0 && bv < 12)
         stab_harmonize(stab_ev, ne, pt_bass(bl, bv), pt_bass_n(bl, bv));
+    else
+        stab_keep_key(stab_ev, ne);
     stab_line(&stab, stab_ev, ne);
     stab_for_pat = (int8_t)l, stab_for_var = (int8_t)v;
     stab_for_bpat = (int8_t)bl, stab_for_bvar = (int8_t)bv, stab_for_bon = (int8_t)bass_on;

@@ -3,7 +3,8 @@
 
   uv run --with numpy python tools/key_check.py OUT [--random 300] [--jobs 8]
 
-The key: F natural minor plus G flat, the flat 9 (F Gb G Ab Bb C Db Eb). Out of key: A, B, D, E.
+The key: F natural minor plus G flat, the flat 9 (F Gb G Ab Bb C Db Eb); the pads may also use D, the Dorian 6th
+(their chords: Eb maj9, Bb9, F min6/9). Out of key: A, B, E, and D in the bass.
 Runs the host simulator (app/build/host/breakage_host; build it with app/tests/run.sh) with BREAKAGE_NOTELOG, which
 logs, at each new 16th, the bass note held and every note of every pad chord held (app.c, host_note_log), and checks
 each against the key:
@@ -28,7 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HOST = ROOT / "app" / "build" / "host" / "breakage_host"
 NAMES = "F Gb G Ab A Bb B C Db D Eb E".split()          # pitch classes from F
-IN_KEY = {0, 1, 2, 3, 5, 7, 8, 10}
+IN_KEY = {0, 1, 2, 3, 5, 7, 8, 10}                     # the bass
+PAD_KEY = IN_KEY | {9}                                  # the pads add D, the Dorian 6th (as app.c PAD_KEY)
 BAR_MS = int(4 * 60000 / 168)                          # the simulator's tempo
 
 
@@ -85,7 +87,7 @@ def run(out, name, lines):
             n += 1
             pc = (round(note) - 5) % 12
             why = []
-            if pc not in IN_KEY:
+            if pc not in (IN_KEY if tok[0] == "B" else PAD_KEY):
                 why.append(f"{NAMES[pc]} out of key")
             if abs(note - round(note)) > 0.05:
                 why.append(f"off the grid by {abs(note - round(note)) * 100:.0f} cents")
