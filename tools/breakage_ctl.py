@@ -16,7 +16,7 @@
                                       12 chaos echo 13 one echo 14 lush)
   breakage_ctl.py fxknob SLOT K V    a slot's knob K (0..3) to V (0..127)
   breakage_ctl.py master P V         the master's setting P (loomfx.h MS_*: 10 comp, 11 pump, 15 level) to V
-  breakage_ctl.py lfo route bass|break|brk2|drums|pads | lfo depth TENTHS | lfo preset 0..9   LFO 1
+  breakage_ctl.py lfo route bass|break|brk2|drums|pads|none | lfo depth TENTHS | lfo preset 0..9   LFO 1
   breakage_ctl.py lfo2 route ... | lfo2 depth TENTHS | lfo2 preset 0..9                    LFO 2 (the same)
 """
 import sys
@@ -45,7 +45,7 @@ def main():
         ask(0x53, [b // 128, b % 128])
     elif c in ("lfo", "lfo2") and len(a) == 3:   # 0x55 w 4: a 0..2 LFO 1's route, depth, preset; 3..5 LFO 2's
         k = {"route": 0, "depth": 1, "preset": 2}[a[1]]
-        routes = {"bass": 0, "break": 1, "brk2": 2, "drums": 3, "pads": 4}
+        routes = {"bass": 0, "break": 1, "brk2": 2, "drums": 3, "pads": 4, "none": 5}
         ask(0x55, [4, k + (3 if c == "lfo2" else 0), routes[a[2]] if k == 0 else int(a[2])])
     elif c in ("send", "fxpick", "fxknob", "master"):
         SL = {"delay": 0, "reverb": 1, "mod": 2}

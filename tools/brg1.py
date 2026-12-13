@@ -19,7 +19,7 @@ import struct
 import sys
 
 PRE_MAGIC = b"BRG1"
-PRE_MAX = 4096
+PRE_MAX = 3840
 
 # Top-level BRG1 block IDs (app/app.c)
 PB_GLOBAL, PB_PART, PB_FX, PB_MASTER, PB_BASS, PB_LFO, PB_PAD, PB_SFX, PB_LFO2 = range(9)
@@ -42,7 +42,7 @@ GLOBAL_FIELDS = [
     (11, "sfx_comp_rel",   "f32", 5.0,   2000.0,  None),
     (12, "delay_width",    "u8",  0,     127,     None),
     (13, "lfo_preset",     "i8",  -1,    9,       None),
-    (14, "lfo_to",         "u8",  0,     4,       ["bass", "break", "brk2", "drums", "pads"]),
+    (14, "lfo_to",         "u8",  0,     5,       ["bass", "break", "brk2", "drums", "pads", "none"]),
     (15, "lfo_oct",        "f32", 0.0,   6.0,     None),
     (16, "lfo_base_hz",    "f32", 20.0,  12000.0, None),
     (17, "lfo_q",          "f32", 0.0,   12.0,    None),
@@ -67,7 +67,7 @@ GLOBAL_FIELDS = [
     (36, "delay_lowcut",     "u8",  0,    127,    None),   # the delay's low cut: 20 Hz x 2^(v x 8.64/127); 43 ~150 Hz
     (37, "sfx_delay_lowcut", "u8",  0,    127,    None),   # the SFX channel's delay, the same
     (38, "lfo2_preset",      "i8",  -1,   9,      None),   # LFO 2 (#17), as lfo_* (absent: off, to the bass)
-    (39, "lfo2_to",          "u8",  0,    4,      ["bass", "break", "brk2", "drums", "pads"]),
+    (39, "lfo2_to",          "u8",  0,    5,      ["bass", "break", "brk2", "drums", "pads", "none"]),
     (40, "lfo2_oct",         "f32", 0.0,  6.0,    None),
     (41, "lfo2_base_hz",     "f32", 20.0, 12000.0, None),
     (42, "lfo2_q",           "f32", 0.0,  12.0,   None),
@@ -164,7 +164,7 @@ F_BASS = [
     (6,  "idec",   "f32", 5.0,   600.0,  None),
     (7,  "pamt",   "f32", -12.0, 24.0,   None),
     (8,  "pdec",   "f32", 2.0,   300.0,  None),
-    (9,  "glide",  "f32", 0.0,   200.0,  None),
+    (9,  "glide",  "f32", 0.0,   500.0,  None),
     (10, "sub",    "f32", 0.0,   1.0,    None),
     (11, "hp",     "f32", 20.0,  400.0,  None),
     (12, "ftype",  "u8",  0,     1,      BASS_FTYPE),
@@ -181,7 +181,7 @@ F_BASS = [
     (23, "s",      "u8x3", 1,    128,    None),
     (24, "drive",  "f32", 1.0,   10.0,   None),
     (25, "att",    "f32", 1.0,   100.0,  None),
-    (26, "rel",    "f32", 2.0,   300.0,  None),
+    (26, "rel",    "f32", 2.0,   2000.0, None),
     (27, "gap",    "f32", 0.0,   40.0,   None),
     (28, "level",  "f32", -24.0, 6.0,    None),
 ]
@@ -572,8 +572,8 @@ def summarize_context(ir: dict) -> dict:
         "pad_active": names_for((parts.get("pads") or {}).get("pat_set"), PAD_PAT_NAMES),
         "pad_sound": pad_snd,
         "sfx_active": names_for((parts.get("sfx") or {}).get("pat_set"), SFX_NAMES),
-        "lfo_route": f"{g.get('lfo_to', 'bass')} ({g.get('lfo_oct', 0):.1f} oct)",
-        "lfo2_route": f"{g.get('lfo2_to', 'bass')} ({g.get('lfo2_oct', 0):.1f} oct)",
+        "lfo_route": "none (off)" if g.get("lfo_to") == "none" else f"{g.get('lfo_to', 'bass')} ({g.get('lfo_oct', 0):.1f} oct)",
+        "lfo2_route": "none (off)" if g.get("lfo2_to") == "none" else f"{g.get('lfo2_to', 'bass')} ({g.get('lfo2_oct', 0):.1f} oct)",
     }
 
 
