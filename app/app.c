@@ -1252,9 +1252,50 @@ static void c1_voices_job(uint32_t sb)
 /* ---- the S950 voice & break renderers live in shared/brk_dsp.c (compiled at -O2 via app/dsp_o2.c) */
 static s9_state_t s9_st;
 
+#ifdef PLAT_HOST
+/* the simulator only: with BREAKAGE_NOTELOG=FILE, at each new 16th of the bass or pads, the notes sounding (the bass
+ * note while it is held, every note of every pad chord held) and the parts' patterns, for tools/key_check.py */
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+int app_expect(const char *what, int *got);
+static void host_note_log(void)
+{
+    static FILE *f;
+    static int opened, l16 = -2, s16 = -2;
+    static uint32_t blocks;
+    int k, i, bl = 0, bv = 0, pp = 0, pv = 0, prest = 0, brest = 0;
+    blocks++;
+    if (!opened) {
+        const char *p = getenv("BREAKAGE_NOTELOG");
+        opened = 1;
+        f = p ? fopen(p, "w") : 0;
+    }
+    if (!f || (bass.last16 == l16 && stab.last16 == s16))
+        return;
+    l16 = bass.last16;
+    s16 = stab.last16;
+    app_expect("bassline", &bl); app_expect("bassvar", &bv); app_expect("padpat", &pp); app_expect("padvar", &pv);
+    app_expect("padrest", &prest); app_expect("bassrest", &brest);
+    fprintf(f, "%u %d %d bass %d %d %d pads %d %d %d :", blocks, (int)bass.last16, (int)stab.last16, bl, bv, brest,
+            pp, pv, prest);
+    if (bass.playing && bass.ftarget > 1.0f)
+        fprintf(f, " B%.2f", 69.0f + 12.0f * log2f(bass.ftarget / 440.0f));
+    for (k = 0; k < STAB_SLOTS; k++)
+        if (stab.v[k].gate)
+            for (i = 0; i < stab.v[k].n; i++)
+                fprintf(f, " P%.2f", stab.v[k].nt[i].note);
+    fputc('\n', f);
+    fflush(f);
+}
+#endif
+
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i, o, sb, L = BARS_T[bars_i], L2 = BARS_T[l2_bars_i];
+#ifdef PLAT_HOST
+    host_note_log();
+#endif
     float gain = (float)master_q12 / 4096.0f * 8300000.0f, bpm = mc_bpm();
     float us_tick = bpm > 1.0f ? 60000000.0f / 24.0f / bpm : 20833.3f;
     float nudge_t = (float)nudge_ms * 1000.0f / us_tick;   /* NUDGE, in ticks */
