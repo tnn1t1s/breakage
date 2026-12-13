@@ -9,3 +9,9 @@ app/web/words/
 build-out/
 .claude/skills/
 .agents/skills/
+
+# simulator test output run without an OUT dir, and build server outputs
+/*.png
+/*.wav
+/midi_out.txt
+build-out*/
