@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Breakage: jungle groovebox firmware for the M-VAVE FM-1</title>
+<meta name="description" content="Breakage is free, open-source firmware that turns the M-VAVE FM-1 into a four-part jungle and drum and bass groovebox: breaks, bass, pads and SFX, in time with MIDI clock.">
+<meta name="theme-color" content="#d4d5d3">
+<meta property="og:title" content="Breakage">
+<meta property="og:description" content="Free firmware for the M-VAVE FM-1. Breaks, bass, pads and SFX. Play it in your browser.">
+<meta property="og:image" content="video/hard-noize.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;900&family=Azeret+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* measured from the Edie Sedgwick montage frames (social/style_ref/xCCYzguINN8) */
+  --ink:#000000;      /* the letterbox bars */
+  --paper:#d4d5d3;    /* the blown whites of the grey footage */
+  --lilac:#dacf9b;    /* t0004, the dot plate's ground */
+  --shade:#201e12;    /* t0004, the dots */
+  --pink:#afa6ec;     /* t0042, the dressing-room tint: the one accent */
+  --grey:#5a5c59; --key:var(--paper);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--paper)}
+body{background:var(--paper);color:var(--ink);font:400 20px/1.45 "Schibsted Grotesk",system-ui,sans-serif}
+a{color:inherit}
+.m{font-family:"Azeret Mono",ui-monospace,monospace;font-weight:500;letter-spacing:.01em}
+.wrap{max-width:1440px;margin:0 auto;padding:0 48px;position:relative}
+.guides{position:absolute;inset:0 48px;pointer-events:none;
+  background:repeating-linear-gradient(90deg,transparent 0,transparent calc((100% - 11*24px)/12),rgba(18,18,18,.08) calc((100% - 11*24px)/12),rgba(18,18,18,.08) calc((100% - 11*24px)/12 + 1px),transparent calc((100% - 11*24px)/12 + 1px),transparent calc((100% - 11*24px)/12 + 24px))}
+.g12{display:grid;grid-template-columns:repeat(12,1fr);gap:24px;position:relative}
+
+/* rail */
+.rail{border-bottom:3px solid var(--ink)}
+.rail .g12{padding:14px 0;font-size:19px;align-items:center}
+.rail nav{grid-column:8/13;display:flex;justify-content:flex-end;gap:28px;font-weight:700;font-size:20px}
+.rail nav a{text-decoration:none}
+
+/* poster */
+.poster{position:relative;overflow:hidden}
+.op{position:absolute;font:900 1000px/.8 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.07em;mix-blend-mode:multiply;pointer-events:none;user-select:none}
+.op1{color:var(--lilac);left:-60px;top:-40px}
+.pg{padding-top:18px;align-items:start}
+.left{grid-column:1/6;position:relative;z-index:2}
+.kicker{font-weight:700;font-size:22px;line-height:1.3}
+h1{white-space:nowrap;font:900 min(11vh,7vw)/.8 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.06em;margin-top:14px}
+
+/* the drawn device */
+.device{position:relative;margin-top:16px;padding:14px;border:3px solid var(--ink);isolation:isolate;text-decoration:none;display:block}
+.device::before{content:"";position:absolute;inset:0;background:var(--lilac);z-index:-1}
+.device::after{content:"";position:absolute;inset:12px -12px -12px 12px;background:var(--shade);z-index:-2;pointer-events:none}
+.dtop{display:grid;grid-template-columns:156px 1fr;gap:16px}
+.screen{position:relative;width:156px;height:156px;background:#000;border:6px solid var(--ink);display:block}
+.screen img{display:block;width:144px;height:144px;image-rendering:pixelated}
+.screen .ov{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.25)}
+.screen .pp{width:54px;height:54px;border-radius:50%;background:var(--pink);display:grid;place-items:center;box-shadow:0 0 0 7px var(--paper);margin-bottom:0}
+.screen .pp i{border-left:22px solid var(--ink);border-top:13px solid transparent;border-bottom:13px solid transparent;margin-left:6px}
+.screen .lbl{position:absolute;left:0;right:0;bottom:12px;text-align:center}
+.screen .lbl span{background:var(--paper);color:var(--ink);font:700 19px "Azeret Mono",monospace;padding:3px 10px}
+.panel{display:flex;flex-direction:column;justify-content:space-between}
+.model{font:700 19px "Azeret Mono",monospace}
+.knobs{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.knob{text-align:center;font:700 19px "Azeret Mono",monospace}
+.knob b{display:block;width:44px;height:44px;margin:0 auto 6px;border-radius:50%;background:var(--ink);position:relative}
+.knob b::after{content:"";position:absolute;left:50%;top:7px;width:5px;height:15px;margin-left:-2px;background:var(--paper);transform-origin:50% 15px;transform:rotate(var(--r,0deg))}
+.buttons{display:flex;gap:10px;align-items:end}
+.buttons span{flex:1;height:22px;border:3px solid var(--ink);background:var(--paper)}
+.buttons .play{flex:2;height:40px;background:var(--pink);display:grid;place-items:center;font:900 24px "Schibsted Grotesk",sans-serif;color:var(--ink)}
+
+.keyrail{display:flex;justify-content:space-between;font:700 19px "Azeret Mono",monospace;margin:10px 0 4px}
+.keys{position:relative;height:130px;display:grid;grid-template-columns:repeat(16,1fr);border:3px solid var(--ink);background:var(--ink);gap:3px}
+.wk{background:var(--key);display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding-bottom:8px}
+.wk .n{writing-mode:vertical-rl;transform:rotate(180deg);font:700 15px/1 "Schibsted Grotesk",sans-serif;white-space:nowrap;letter-spacing:-.01em}
+.wk.on{background:var(--pink)}
+.bk{position:absolute;top:0;width:2.8%;height:34px;background:var(--ink);margin-left:-1.4%;pointer-events:none}
+
+.drop{text-align:center;margin-top:16px;font-size:20px;line-height:1.3}
+.drop b{font-weight:900}.drop a{text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:2px}
+
+/* right column, from Two Dates */
+.right{grid-column:6/13;position:relative;z-index:2;background:var(--paper);padding-left:24px;border-left:3px solid var(--ink);padding-bottom:16px}
+
+.date{display:grid;grid-template-columns:96px 1fr auto;gap:18px;align-items:center;padding:12px 0;border-bottom:1px solid var(--ink)}
+.date .d{font:900 80px/.85 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.05em}
+
+.date .v{font:900 42px/1 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.03em}
+.date .w{display:block;font:700 22px/1.25 "Schibsted Grotesk",sans-serif;letter-spacing:0;margin-top:4px}
+.btn{display:block;text-decoration:none;font:900 32px/1 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.02em;padding:14px 20px;border:4px solid var(--ink);white-space:nowrap;width:230px;text-align:center;box-sizing:border-box}
+.btn.red{background:var(--pink)}
+.btn.ink{background:var(--ink);color:var(--paper)}
+.btn:hover{outline:4px solid var(--ink);outline-offset:4px}
+
+.terms{position:relative;isolation:isolate;margin:16px 0 4px;padding:14px 18px 10px}
+.terms::before{content:"";position:absolute;inset:0;background:var(--lilac);mix-blend-mode:multiply;z-index:-1}
+.terms h3{font:700 19px "Azeret Mono",monospace;border-bottom:2px solid var(--ink);padding-bottom:6px}
+.terms dl{display:grid;grid-template-columns:160px 1fr;column-gap:16px}
+.terms dt{font:700 19px/1.3 "Azeret Mono",monospace;padding:8px 0;border-bottom:1px solid var(--ink)}
+.terms dd{font-size:20px;line-height:1.3;padding:7px 0;border-bottom:1px solid var(--ink)}
+.terms dt:last-of-type,.terms dd:last-of-type{border-bottom:0}
+
+/* below the fold */
+.film{border-top:3px solid var(--ink);padding:48px 0 56px}
+.shot{display:block;position:relative;margin-left:0;margin-right:0;background:#000;aspect-ratio:16/9;overflow:hidden;margin-top:16px;max-height:calc(100vh - 380px);max-width:calc((100vh - 380px)*16/9)}
+.shot video,.shot img{display:block;width:100%;height:100%;object-fit:cover;filter:grayscale(1) contrast(1.1)}
+.shot .tint{position:absolute;inset:0;pointer-events:none;background:var(--lilac);mix-blend-mode:multiply}
+.shot .tint2{position:absolute;left:0;top:0;width:34%;height:100%;background:var(--lilac);mix-blend-mode:multiply}
+.shot .play{position:absolute;left:20px;top:20px;width:76px;height:76px;background:var(--ink);display:grid;place-items:center}
+.shot .play i{border-left:26px solid var(--paper);border-top:16px solid transparent;border-bottom:16px solid transparent;margin-left:10px}
+.cap{font-size:19px;margin-top:8px}
+.film h2{font:900 64px/.95 "Schibsted Grotesk",sans-serif;letter-spacing:-.04em;margin-bottom:16px}
+.film .txt p{font-size:21px}
+.film .txt .m{font-size:19px;margin-top:12px}
+
+.strip{border-top:3px solid var(--ink);padding:40px 0 56px}
+.strip .lab{grid-column:1/13;font:900 30px/1 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.02em;margin-bottom:4px}
+.strip ul{grid-column:1/13;list-style:none;display:grid;grid-template-columns:repeat(6,1fr);gap:20px 16px}
+.strip img{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated;background:#000}
+.strip li span{display:block;font-size:19px;margin-top:6px}
+
+.lineup{border-top:3px solid var(--ink);padding:40px 0 56px}
+.lineup h2{grid-column:1/13;font:900 96px/.9 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.05em;margin-bottom:24px}
+.act{grid-column:span 4;border-top:3px solid var(--ink);padding-top:12px}
+.act h3{font:900 48px/1 "Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;letter-spacing:-.04em;margin:0 0 10px;position:relative;isolation:isolate}
+.act h3::before{content:"";position:absolute;left:-6px;top:20px;width:60%;height:30px;mix-blend-mode:multiply;background:var(--c);z-index:-1}
+.act p{font-size:20px}
+.act-row{row-gap:40px}
+
+footer{background:var(--ink);color:var(--paper);padding:40px 0 64px}
+footer .l{grid-column:1/4;font:700 19px "Azeret Mono",monospace}
+footer .r{grid-column:4/13}
+footer p{font-size:19px;margin-bottom:12px;max-width:900px}
+footer .links{display:flex;flex-wrap:wrap;gap:24px;font-weight:700;margin-bottom:20px}
+
+@media (max-width:1100px){
+  .poster{height:auto;padding-bottom:48px}
+  .left,.right{grid-column:1/13}
+  .right{border-left:0;padding-left:0;margin-top:40px;min-height:0}
+  .shot,.film .txt{grid-column:1/13}
+  .act{grid-column:span 6}
+  .strip ul{grid-template-columns:repeat(4,1fr)}
+}
+@media (max-width:720px){
+  .wrap{padding:0 16px}.guides{inset:0 16px}
+  .g12{grid-template-columns:minmax(0,1fr);gap:16px}
+  .g12>*{grid-column:1/-1 !important;min-width:0}
+  .rail nav{justify-content:flex-start;flex-wrap:wrap}
+  h1{font-size:100px}
+  .op{font-size:400px}
+  .dtop{grid-template-columns:1fr}
+  .screen{margin:0 auto}
+  .keyrail{flex-direction:column}
+  .keys{grid-template-columns:repeat(8,1fr);height:auto}
+  .wk{min-height:150px}
+  .bk{display:none}
+  .date{grid-template-columns:72px 1fr}.date .d{font-size:56px}.date .btn{grid-column:1/-1}
+  .terms dl{grid-template-columns:1fr}
+  .strip ul{grid-template-columns:repeat(2,1fr)}
+  .lineup h2{font-size:56px}
+  .act{grid-column:1/-1}
+}
+</style>
+</head>
+<body>
+
+<div class="rail">
+  <div class="wrap">
+    <div class="g12">
+      <span class="m" style="grid-column:1/4">BRK/{{VERSION}} beta</span>
+      <nav aria-label="Site"><a href="install/">Install</a><a href="emu/">Play</a><a href="manual/">Guide</a><a href="https://github.com/tnn1t1s/breakage">GitHub</a></nav>
+    </div>
+  </div>
+</div>
+
+<header class="poster">
+  <div class="wrap">
+    <div class="guides" aria-hidden="true"></div>
+    <div class="g12 pg">
+      <div class="left">
+        <p class="kicker">Free firmware for the M-VAVE FM-1.</p>
+        <h1>Breakage</h1>
+
+        <a class="device" href="emu/" aria-label="Open the emulator and press play">
+          <div class="dtop">
+            <span class="screen">
+              <img src="img/home.png" alt="The Breakage home screen" width="240" height="240">
+              <span class="ov"><span class="pp"><i></i></span></span>
+            </span>
+            <div class="panel">
+              <div class="model">FM-1</div>
+              <div class="knobs">
+                <div class="knob" style="--r:40deg"><b></b>K1</div>
+                <div class="knob" style="--r:-30deg"><b></b>K2</div>
+                <div class="knob" style="--r:10deg"><b></b>K3</div>
+                <div class="knob" style="--r:-60deg"><b></b>K4</div>
+              </div>
+              <div class="buttons"><span class="play">PLAY</span><span></span><span></span><span></span><span></span></div>
+            </div>
+          </div>
+
+          <div class="keyrail"><span>16 breaks</span><span>11 variations</span></div>
+          <div class="keys">
+            <span class="wk on"><span class="n">tramen</span></span>
+            <span class="wk"><span class="n">boymerang</span></span>
+            <span class="wk"><span class="n">terrorist</span></span>
+            <span class="wk"><span class="n">terminator</span></span>
+            <span class="wk"><span class="n">angels fell</span></span>
+            <span class="wk"><span class="n">terrain</span></span>
+            <span class="wk"><span class="n">bombscare</span></span>
+            <span class="wk"><span class="n">hurt u so</span></span>
+            <span class="wk"><span class="n">the flow</span></span>
+            <span class="wk"><span class="n">pulp fiction</span></span>
+            <span class="wk"><span class="n">breakbeat 6b</span></span>
+            <span class="wk"><span class="n">helicopter</span></span>
+            <span class="wk"><span class="n">samurai</span></span>
+            <span class="wk"><span class="n">metropolis</span></span>
+            <span class="wk"><span class="n">shadow box</span></span>
+            <span class="wk"><span class="n">jungle think</span></span>
+            <span class="bk" style="left:6.25%"></span><span class="bk" style="left:12.5%"></span>
+            <span class="bk" style="left:25%"></span><span class="bk" style="left:31.25%"></span><span class="bk" style="left:37.5%"></span>
+            <span class="bk" style="left:50%"></span><span class="bk" style="left:56.25%"></span>
+            <span class="bk" style="left:68.75%"></span><span class="bk" style="left:75%"></span><span class="bk" style="left:81.25%"></span>
+            <span class="bk" style="left:93.75%"></span>
+          </div>
+        </a>
+        <p class="drop"><a href="manual/#own-breaks"><b>Got your own loops?</b> Drop them on the emulator.</a></p>
+      </div>
+
+      <div class="right">
+
+        <div class="date first">
+          <span class="d">01</span>
+          <span class="v">Install<span class="w">If you have an FM-1.</span></span>
+          <a class="btn red" href="install/">Install &rarr;</a>
+        </div>
+
+        <div class="date">
+          <span class="d">02</span>
+          <span class="v">Play<span class="w">If you don&rsquo;t have one yet.</span></span>
+          <a class="btn ink" href="emu/">Play &rarr;</a>
+        </div>
+        <figure class="shot">
+          <video controls playsinline preload="metadata" poster="video/hard-noize.jpg" width="1280" height="720">
+            <source src="video/hard-noize.mp4" type="video/mp4">
+          </video>
+          <span class="tint" aria-hidden="true"></span>
+        </figure>
+        <p class="cap m">Hard Noize. One FM-1, line out.</p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="strip">
+  <div class="wrap">
+    <div class="g12">
+      <p class="lab">Real screens</p>
+      <ul>
+        <li><img src="img/break.png" alt="Break"><span>Break</span></li>
+        <li><img src="img/bass.png" alt="Bass"><span>Bass</span></li>
+        <li><img src="img/pads.png" alt="Pads"><span>Pads</span></li>
+        <li><img src="img/sfx.png" alt="SFX"><span>SFX</span></li>
+        <li><img src="img/mix.png" alt="Mix"><span>Mix</span></li>
+        <li><img src="img/pitch.png" alt="Pitch"><span>Pitch</span></li>
+        <li><img src="img/reverb.png" alt="Reverb"><span>Reverb</span></li>
+        <li><img src="img/lfo.png" alt="LFO"><span>LFO</span></li>
+        <li><img src="img/master.png" alt="Master"><span>Master</span></li>
+        <li><img src="img/scenes.png" alt="Scenes"><span>Scenes</span></li>
+        <li><img src="img/clock.png" alt="Clock"><span>Clock</span></li>
+        <li><img src="img/break-time.png" alt="Break time"><span>Break time</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="lineup">
+  <div class="wrap">
+    <div class="g12 act-row">
+      <h2>The line-up</h2>
+      <div class="act" style="--c:var(--lilac)"><h3>Break</h3><p>Varispeed or slice-fit to tempo. A per-step pitch lane with an Akai S950-style voice.</p></div>
+      <div class="act" style="--c:var(--lilac)"><h3>Bass</h3><p>16 two-bar basslines. Two oscillators, a resonant filter, drive, a sub and an LFO.</p></div>
+      <div class="act" style="--c:var(--lilac)"><h3>Pads</h3><p>16 dub chord-stab patterns. A chord synth with notch motion.</p></div>
+      <div class="act" style="--c:var(--lilac)"><h3>SFX</h3><p>16 effects. Risers, lasers, sirens, stutters. Its own dub delay.</p></div>
+      <div class="act" style="--c:var(--lilac)"><h3>Mix and FX</h3><p>Four channels. Ping-pong delay, 11 reverbs, compressor, pump, EQ, tape and limiter.</p></div>
+      <div class="act" style="--c:var(--lilac)"><h3>Live</h3><p>Tap a key to switch on the bar. Hold keys to chain. Eight scenes. Internal or USB MIDI clock.</p></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="g12">
+      <span class="l">BRK/{{VERSION}}<br>MPL-2.0</span>
+      <div class="r">
+        <p class="links"><a href="install/">Install</a><a href="emu/">Play in the browser</a><a href="manual/">Guide</a><a href="https://github.com/tnn1t1s/breakage">Source</a><a href="https://github.com/tnn1t1s/breakage/issues">Issues</a><a href="https://www.reddit.com/r/MVaveFM1/">r/MVaveFM1</a></p>
+        <p>Built on fm1-base by Charles Vestal and felucca-bsp by Leo Kuroshita (H&uuml;gelton Instruments).</p>
+        <p>Free software under the Mozilla Public License 2.0. Independent firmware, not made, endorsed or supported by M-VAVE. "M-VAVE" and "FM-1" are trademarks of their owners. Installing custom firmware is at your own risk.</p>
+      </div>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
