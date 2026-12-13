@@ -132,7 +132,7 @@ def main():
             s = state()
         cur = num(s, word, "var")
         if cur != v:
-            rem.run(["tapkey", str(BLACK[(v if v else cur) - 1])])   # (the playing variation's key: back to plain)
+            rem.run(["tapkey", str(BLACK[(v if v else cur) - 1]), "release-all"])   # (the playing variation's key: back to plain)
             time.sleep(settle)
         return bool(on_target(state(), a.part, p, v, nm))
 
@@ -163,7 +163,7 @@ def main():
                 elif v:
                     rem.run(["tapkey", str(BLACK[v - 1]), "release-all"])
                 else:
-                    rem.run(["tapkey", str(BLACK[num(s, word, 'var') - 1])])
+                    rem.run(["tapkey", str(BLACK[num(s, word, 'var') - 1]), "release-all"])
         while time.monotonic() < start + 0.25 * bar:
             time.sleep(0.01)
         s = state()
