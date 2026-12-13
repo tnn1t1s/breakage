@@ -58,17 +58,19 @@ def measure(path):
     rms = float(np.sqrt(np.mean(m ** 2))) if m.size else 0.0
     db = lambda v: 20 * np.log10(max(v, 1e-9))
     clip = int(np.sum(np.abs(x) >= 0.999))
-    # clicks: the second difference against its local level (5 ms windows), on the louder channel
+    # clicks: a jump in the waveform (second difference, 5 ms windows, the louder channel) at least 4x the largest
+    # in the two windows either side: a lone event. (Measured against the local median instead, the edges of bright
+    # sounds, saw corners, a laser sweeping high, crackle, counted as clicks: 70 SFX takes the user heard as clean.)
     ch = x[:, int(np.argmax(np.abs(x).max(axis=0)))]
     d2 = np.abs(np.diff(ch, 2))
     w = max(1, int(0.005 * fs))
     n = len(d2) // w * w
     clicks = 0
-    if n > 3 * w:
-        blk = d2[:n].reshape(-1, w)
-        mx, med = blk.max(axis=1), np.median(blk, axis=1)
-        ref = np.convolve(med, np.ones(9) / 9, mode="same")
-        clicks = int(np.sum((mx > 0.05) & (mx > 40 * (ref + 1e-4))))
+    if n > 5 * w:
+        mx = d2[:n].reshape(-1, w).max(axis=1)
+        p = np.pad(mx, 2)
+        nb = np.max(np.stack([p[:-4], p[1:-3], p[3:-1], p[4:]]), axis=0)
+        clicks = int(np.sum((mx > 0.05) & (mx > 4 * (nb + 1e-4))))
     dc = float(abs(m.mean())) if m.size else 0.0
     return {"peak_db": round(db(peak), 1), "rms_db": round(db(rms), 1), "clip": clip, "clicks": clicks,
             "dc": round(dc, 4), "secs": round(len(x) / fs, 2)}
