@@ -94,18 +94,18 @@ static const uint8_t KORDER[16][11][16] = {
         {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},   /* half x2 */
         {0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 4, 11, 4, 4, 4, 4},   /* speed roll */
     },
-    {   /* assembly line: K . k . S . h g h g S . h g h g */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 15},   /* ghost &4 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 15},   /* kick &4 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 12, 13, 14, 15},   /* ghost a3 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 13, 14, 15},   /* kick a3 */
-        {0, 1, 14, 3, 4, 5, 6, 7, 8, 9, 0, 1, 10, 11, 12, 13},   /* two-step */
-        {0, 1, 0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},   /* kick kick */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 11, 10, 11, 12, 13},   /* straight */
-        {0, 1, 2, 3, 12, 13, 14, 15, 4, 5, 6, 7, 12, 13, 14, 15},   /* half-time */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 10, 10, 10, 10},   /* roll 4 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 4, 3, 4, 4, 4, 4},   /* speed roll */
-        {0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 4, 5, 4, 5, 4, 5},   /* stutter */
+    {   /* pulp fiction: K . h . S . h . h . K . S . h . */
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 10, 11},   /* kick a4 */
+        {0, 1, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},   /* kick kick */
+        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15},   /* kick 3 */
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 4, 5},   /* snare a4 */
+        {0, 1, 2, 3, 8, 9, 6, 7, 4, 5, 6, 7, 8, 9, 14, 15},   /* half-time */
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 4, 5, 12, 13, 14, 15},   /* snare a3 */
+        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},   /* two halves */
+        {0, 1, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 10, 11},   /* kick kick a4 */
+        {0, 1, 2, 3, 4, 5, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15},   /* snare a2 */
+        {0, 1, 2, 3, 4, 5, 10, 11, 8, 9, 10, 11, 12, 13, 14, 15},   /* kick 2a */
+        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 10, 11},   /* kick 3 a4 */
     },
     {   /* sesame street: K . h . S . h . X . S . . g h g */
         {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 15},   /* ghost &4 */
@@ -120,18 +120,18 @@ static const uint8_t KORDER[16][11][16] = {
         {0, 1, 2, 3, 4, 5, 6, 7, 4, 9, 4, 7, 4, 4, 4, 4},   /* speed roll */
         {0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 4, 5, 4, 5, 4, 5},   /* stutter */
     },
-    {   /* soul pride: K . . . S . . g . g K . . . S . */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 9},   /* ghost a4 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 12, 13, 14, 15},   /* ghost a3 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 10},   /* kick a4 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 10, 9, 10, 11, 12, 13, 14, 15},   /* kick 3 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 13, 6, 15},   /* two-step */
+    {   /* model 500: K . h . S . h . h . K . S . h . */
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 10, 11},   /* kick a4 */
         {0, 1, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},   /* kick kick */
-        {0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 6, 11},   /* half-time */
-        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15},   /* kick on 3 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 4, 4, 4, 4},   /* roll 4 */
-        {0, 1, 2, 3, 4, 5, 6, 7, 4, 1, 4, 11, 4, 4, 4, 4},   /* speed roll */
-        {0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 4, 5, 4, 5, 4, 5},   /* stutter */
+        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15},   /* kick 3 */
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 4, 5},   /* snare a4 */
+        {0, 1, 2, 3, 8, 9, 6, 7, 4, 5, 6, 7, 8, 9, 14, 15},   /* half-time */
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 4, 5, 12, 13, 14, 15},   /* snare a3 */
+        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},   /* two halves */
+        {0, 1, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 10, 11},   /* kick kick a4 */
+        {0, 1, 2, 3, 4, 5, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15},   /* snare a2 */
+        {0, 1, 2, 3, 4, 5, 10, 11, 8, 9, 10, 11, 12, 13, 14, 15},   /* kick 2a */
+        {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 10, 11},   /* kick 3 a4 */
     },
     {   /* kool is back: K . h . S . . g K . K . S . . k */
         {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 7, 15},   /* ghost &4 */
@@ -220,9 +220,9 @@ static const char *const KVAR_NAME[16][11] = {
     {"ghost a4", "ghost a3", "kick a1", "kick late", "two-step", "kick kick", "half-time", "kick early", "roll 4", "half x2", "speed roll"},
     {"ghost &4", "kick &4", "ghost a3", "kick a1", "two-step", "kick kick", "half-time", "kick early", "roll 4", "half x2", "speed roll"},
     {"ghost &4", "ghost a3", "kick late", "less kick", "two-step", "kick kick", "half-time", "kick early", "roll 4", "half x2", "speed roll"},
+    {"kick a4", "kick kick", "kick 3", "snare a4", "half-time", "snare a3", "two halves", "kick kick a4", "snare a2", "kick 2a", "kick 3 a4"},
     {"ghost &4", "kick &4", "ghost a3", "kick a3", "two-step", "kick kick", "straight", "half-time", "roll 4", "speed roll", "stutter"},
-    {"ghost &4", "kick &4", "ghost a3", "kick a3", "two-step", "kick kick", "straight", "half-time", "roll 4", "speed roll", "stutter"},
-    {"ghost a4", "ghost a3", "kick a4", "kick 3", "two-step", "kick kick", "half-time", "kick on 3", "roll 4", "speed roll", "stutter"},
+    {"kick a4", "kick kick", "kick 3", "snare a4", "half-time", "snare a3", "two halves", "kick kick a4", "snare a2", "kick 2a", "kick 3 a4"},
     {"ghost &4", "ghost a3", "kick a1", "kick late", "two-step", "kick kick", "half-time", "kick early", "roll 4", "half x2", "speed roll"},
     {"ghost a4", "ghost &4", "kick &4", "ghost a3", "two-step", "kick kick", "half-time", "kick on 3", "roll 4", "half x2", "speed roll"},
     {"ghost &4", "kick &4", "ghost a3", "kick 3", "two-step", "kick kick", "straight", "half-time", "roll 4", "speed roll", "stutter"},

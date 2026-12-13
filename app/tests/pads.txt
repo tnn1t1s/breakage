@@ -46,7 +46,9 @@ turn ALGO 1
 wait 3000
 expect page 18
 shot p6_motion.png
-turn SELECT 1
+press SEL
+turn PRESET 1
+release SEL
 wait 200
 expect padsound 0
 turn ALGO 1
@@ -60,7 +62,9 @@ shot p7_lfo.png
 turn K4 1
 wait 900
 shot p8_lfo_chord.png
-turn SELECT 1
+press SEL
+turn PRESET 1
+release SEL
 wait 200
 expect padsound 1
 turn ALGO 1

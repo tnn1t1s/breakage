@@ -7,7 +7,7 @@
 
 static void wire_send(uint8_t code, const char *s)
 {
-    uint8_t m[100];
+    uint8_t m[208];
     uint32_t n = 0;
     m[n++] = 0xF0; m[n++] = WIRE_HDR0; m[n++] = WIRE_HDR1; m[n++] = code;
     while (s && *s && n < sizeof m - 2u)

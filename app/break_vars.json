@@ -1738,11 +1738,12 @@
    ]
   },
   {
-   "name": "assembly line",
-   "slices": "K . k . S . h g h g S . h g h g",
+   "name": "pulp fiction",
+   "slices": "K . h . S . h . h . K . S . h .",
+   "source": "TLC - Creep (Untouchables Instrumental), the bar at 4:13.445 (95.83 BPM), cut by the user in rcy (8 eighths): the Pulp Fiction break",
    "vars": [
     {
-     "name": "ghost &4",
+     "name": "kick a4",
      "order": [
       0,
       1,
@@ -1758,106 +1759,18 @@
       11,
       12,
       13,
-      13,
-      15
-     ],
-     "why": "a ghost snare on the & of 4"
-    },
-    {
-     "name": "kick &4",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
       10,
-      11,
-      12,
-      13,
-      0,
-      15
+      11
      ],
-     "why": "a kick added on the & of 4"
-    },
-    {
-     "name": "ghost a3",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
-      10,
-      9,
-      12,
-      13,
-      14,
-      15
-     ],
-     "why": "a ghost drag into the beat-4 snare"
-    },
-    {
-     "name": "kick a3",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
-      10,
-      0,
-      1,
-      13,
-      14,
-      15
-     ],
-     "why": "a kick on the last 16th of beat 3"
-    },
-    {
-     "name": "two-step",
-     "order": [
-      0,
-      1,
-      14,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
-      0,
-      1,
-      10,
-      11,
-      12,
-      13
-     ],
-     "why": "kick 1, snare 2, kick & of 3, snare 4: the DnB two-step"
+     "why": "the user's: the & of 3 kick again on the last 8th, a pickup into the one"
     },
     {
      "name": "kick kick",
      "order": [
       0,
       1,
-      0,
-      1,
+      10,
+      11,
       4,
       5,
       6,
@@ -1871,10 +1784,32 @@
       14,
       15
      ],
-     "why": "a kick on the & of 1: the jungle kick-kick-snare"
+     "why": "a kick on the & of 1: kick kick snare"
     },
     {
-     "name": "straight",
+     "name": "kick 3",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+     ],
+     "why": "the one's kick again on beat 3"
+    },
+    {
+     "name": "snare a4",
      "order": [
       0,
       1,
@@ -1886,14 +1821,14 @@
       7,
       8,
       9,
-      14,
-      11,
       10,
       11,
       12,
-      13
+      13,
+      4,
+      5
      ],
-     "why": "the late snare moved onto beat 4, a straight backbeat"
+     "why": "the beat-2 snare again on the last 8th"
     },
     {
      "name": "half-time",
@@ -1902,23 +1837,23 @@
       1,
       2,
       3,
-      12,
-      13,
-      14,
-      15,
+      8,
+      9,
+      6,
+      7,
       4,
       5,
       6,
       7,
-      12,
-      13,
+      8,
+      9,
       14,
       15
      ],
-     "why": "one snare on beat 3, half-time"
+     "why": "one snare, on beat 3: half time"
     },
     {
-     "name": "roll 4",
+     "name": "snare a3",
      "order": [
       0,
       1,
@@ -1930,17 +1865,105 @@
       7,
       8,
       9,
+      4,
+      5,
+      12,
+      13,
+      14,
+      15
+     ],
+     "why": "a snare on the & of 3 in place of the kick"
+    },
+    {
+     "name": "two halves",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+     ],
+     "why": "the first half twice: kick, snare, kick, snare"
+    },
+    {
+     "name": "kick kick a4",
+     "order": [
+      0,
+      1,
       10,
       11,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
       10,
+      11,
+      12,
+      13,
       10,
-      10,
-      10
+      11
      ],
-     "why": "a 16th snare roll on beat 4"
+     "why": "kick kick on the one and the pickup kick at the end"
     },
     {
-     "name": "speed roll",
+     "name": "snare a2",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      4,
+      5,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+     ],
+     "why": "the beat-2 snare doubled on its &"
+    },
+    {
+     "name": "kick 2a",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      10,
+      11,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+     ],
+     "why": "a kick on the & of 2"
+    },
+    {
+     "name": "kick 3 a4",
      "order": [
       0,
       1,
@@ -1950,38 +1973,16 @@
       5,
       6,
       7,
-      4,
-      5,
-      4,
-      3,
-      4,
-      4,
-      4,
-      4
-     ],
-     "why": "8ths then 16ths of snare, the roll that speeds up"
-    },
-    {
-     "name": "stutter",
-     "order": [
       0,
       1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      4,
-      5,
-      4,
-      5,
-      4,
-      5,
-      4,
-      5
+      10,
+      11,
+      12,
+      13,
+      10,
+      11
      ],
-     "why": "beat 2's first 8th repeated over the second half"
+     "why": "kicks on beat 3 and the last 8th"
     }
    ]
   },
@@ -2234,53 +2235,10 @@
    ]
   },
   {
-   "name": "soul pride",
-   "slices": "K . . . S . . g . g K . . . S .",
+   "name": "model 500",
+   "slices": "K . h . S . h . h . K . S . h .",
+   "source": "Model 500 - The Flow (Alex Reece remix), bar 2 of the clean intro (1.992 s, 159.87 BPM)",
    "vars": [
-    {
-     "name": "ghost a4",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
-      10,
-      11,
-      12,
-      13,
-      14,
-      9
-     ],
-     "why": "a ghost snare on the last 16th, a pickup into the one"
-    },
-    {
-     "name": "ghost a3",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
-      10,
-      9,
-      12,
-      13,
-      14,
-      15
-     ],
-     "why": "a ghost drag into the beat-4 snare"
-    },
     {
      "name": "kick a4",
      "order": [
@@ -2298,54 +2256,10 @@
       11,
       12,
       13,
-      14,
-      10
-     ],
-     "why": "a kick pickup on the last 16th"
-    },
-    {
-     "name": "kick 3",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
       10,
-      9,
-      10,
-      11,
-      12,
-      13,
-      14,
-      15
+      11
      ],
-     "why": "a kick added on beat 3"
-    },
-    {
-     "name": "two-step",
-     "order": [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7,
-      8,
-      9,
-      10,
-      11,
-      14,
-      13,
-      6,
-      15
-     ],
-     "why": "kick 1, snare 2, kick & of 3, snare 4: the DnB two-step"
+     "why": "the user's: the & of 3 kick again on the last 8th, a pickup into the one"
     },
     {
      "name": "kick kick",
@@ -2367,7 +2281,51 @@
       14,
       15
      ],
-     "why": "a kick on the & of 1: the jungle kick-kick-snare"
+     "why": "a kick on the & of 1: kick kick snare"
+    },
+    {
+     "name": "kick 3",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+     ],
+     "why": "the one's kick again on beat 3"
+    },
+    {
+     "name": "snare a4",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      4,
+      5
+     ],
+     "why": "the beat-2 snare again on the last 8th"
     },
     {
      "name": "half-time",
@@ -2378,21 +2336,21 @@
       3,
       8,
       9,
-      10,
-      11,
+      6,
+      7,
       4,
       5,
       6,
       7,
       8,
       9,
-      6,
-      11
+      14,
+      15
      ],
-     "why": "one snare on beat 3, half-time"
+     "why": "one snare, on beat 3: half time"
     },
     {
-     "name": "kick on 3",
+     "name": "snare a3",
      "order": [
       0,
       1,
@@ -2402,24 +2360,46 @@
       5,
       6,
       7,
-      0,
-      1,
-      2,
-      3,
+      8,
+      9,
+      4,
+      5,
       12,
       13,
       14,
       15
      ],
-     "why": "beat 1 again on beat 3"
+     "why": "a snare on the & of 3 in place of the kick"
     },
     {
-     "name": "roll 4",
+     "name": "two halves",
      "order": [
       0,
       1,
       2,
       3,
+      4,
+      5,
+      6,
+      7,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+     ],
+     "why": "the first half twice: kick, snare, kick, snare"
+    },
+    {
+     "name": "kick kick a4",
+     "order": [
+      0,
+      1,
+      10,
+      11,
       4,
       5,
       6,
@@ -2428,15 +2408,15 @@
       9,
       10,
       11,
-      4,
-      4,
-      4,
-      4
+      12,
+      13,
+      10,
+      11
      ],
-     "why": "a 16th snare roll on beat 4"
+     "why": "kick kick on the one and the pickup kick at the end"
     },
     {
-     "name": "speed roll",
+     "name": "snare a2",
      "order": [
       0,
       1,
@@ -2444,21 +2424,43 @@
       3,
       4,
       5,
-      6,
-      7,
       4,
-      1,
-      4,
+      5,
+      8,
+      9,
+      10,
       11,
-      4,
-      4,
-      4,
-      4
+      12,
+      13,
+      14,
+      15
      ],
-     "why": "8ths then 16ths of snare, the roll that speeds up"
+     "why": "the beat-2 snare doubled on its &"
     },
     {
-     "name": "stutter",
+     "name": "kick 2a",
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      10,
+      11,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+     ],
+     "why": "a kick on the & of 2"
+    },
+    {
+     "name": "kick 3 a4",
      "order": [
       0,
       1,
@@ -2468,16 +2470,16 @@
       5,
       6,
       7,
-      4,
-      5,
-      4,
-      5,
-      4,
-      5,
-      4,
-      5
+      0,
+      1,
+      10,
+      11,
+      12,
+      13,
+      10,
+      11
      ],
-     "why": "beat 2's first 8th repeated over the second half"
+     "why": "kicks on beat 3 and the last 8th"
     }
    ]
   },

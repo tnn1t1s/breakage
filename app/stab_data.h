@@ -32,14 +32,21 @@ static const stab_ev_t STAB_PAT[] = {
 };
 static const uint8_t STAB_PAT_N[STAB_PATS] = {4, 4, 4, 4, 4, 2, 4, 4, 4, 6, 6, 4, 6, 12, 3, 2};
 
-#define STAB_SOUNDS 6
-static const char *const STAB_SOUND_NAME[STAB_SOUNDS] = {"dub stab", "analog", "rave", "deep pad", "glass", "hollow"};
+#define STAB_SOUNDS 10
+static const char *const STAB_SOUND_NAME[STAB_SOUNDS] = {
+    "dub stab", "analog", "rave", "deep pad", "glass", "hollow",
+    "bukem pad", "omni piano", "metalheadz", "jv choir"};
 static const stab_sound_t STAB_SOUND[STAB_SOUNDS] = {
-    /* waves        sync  sub   drift cut     q     env   fdec   att   dec    sus    rel    notch   nd    nrate veldev drive level  lfo: depth wave rate restart (off) */
-    {STAB_SAWSAW, 1.0f, 0.3f, 6.0f, 380.0f, 1.4f, 3.2f, 180.0f, 2.0f, 260.0f, 0.0f, 220.0f, 1400.0f, 1.2f, 1.5f, 0.5f, 2.0f, 0.0f, 0.0f, 0, 0, 0},
-    {STAB_SAWSAW, 2.3f, 0.5f, 9.0f, 700.0f, 1.0f, 2.4f, 380.0f, 4.0f, 520.0f, 0.25f, 420.0f, 900.0f, 1.5f, 0.8f, 0.6f, 2.5f, -1.0f, 0.0f, 0, 0, 0},
-    {STAB_SQRSAW, 1.0f, 0.4f, 4.0f, 1200.0f, 2.0f, 2.5f, 120.0f, 1.0f, 160.0f, 0.0f, 120.0f, 0.0f, 0.0f, 1.0f, 0.3f, 4.0f, -2.0f, 0.0f, 0, 0, 0},
-    {STAB_SAWSAW, 1.0f, 0.2f, 12.0f, 900.0f, 0.8f, 0.8f, 900.0f, 250.0f, 1500.0f, 0.7f, 1500.0f, 600.0f, 1.0f, 0.4f, 0.3f, 1.5f, -3.0f, 0.0f, 0, 0, 0},
-    {STAB_SINSQR, 3.0f, 0.0f, 5.0f, 2500.0f, 1.2f, 1.5f, 300.0f, 2.0f, 400.0f, 0.15f, 600.0f, 0.0f, 0.0f, 1.0f, 0.4f, 1.3f, -2.0f, 0.0f, 0, 0, 0},
-    {STAB_SQRSQR, 1.0f, 0.6f, 7.0f, 500.0f, 3.0f, 2.8f, 220.0f, 2.0f, 300.0f, 0.0f, 260.0f, 2200.0f, 2.0f, 3.0f, 0.5f, 3.0f, -2.0f, 0.0f, 0, 0, 0},
+    /* waves        sync  sub    drift  cut      q     env   fdec     att     dec      sus    rel      notch    nd    nrate  veldev drive level  lfo: depth wave rate restart (off) */
+    {STAB_SAWSAW, 1.0f, 0.30f,  6.0f,  380.0f, 1.4f, 3.2f,  180.0f,   2.0f,  260.0f, 0.00f,  220.0f, 1400.0f, 1.2f, 1.50f, 0.50f, 2.0f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SAWSAW, 2.3f, 0.50f,  9.0f,  700.0f, 1.0f, 2.4f,  380.0f,   4.0f,  520.0f, 0.25f,  420.0f,  900.0f, 1.5f, 0.80f, 0.60f, 2.5f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SQRSAW, 1.0f, 0.40f,  4.0f, 1200.0f, 2.0f, 2.5f,  120.0f,   1.0f,  160.0f, 0.00f,  120.0f,    0.0f, 0.0f, 1.00f, 0.30f, 4.0f, -0.5f, 0.0f, 0, 0, 0},
+    {STAB_SAWSAW, 1.0f, 0.20f, 12.0f,  900.0f, 0.8f, 0.8f,  900.0f, 250.0f, 1500.0f, 0.70f, 1500.0f,  600.0f, 1.0f, 0.40f, 0.30f, 1.5f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SINSQR, 3.0f, 0.00f,  5.0f, 2500.0f, 1.2f, 1.5f,  300.0f,   2.0f,  400.0f, 0.15f,  600.0f,    0.0f, 0.0f, 1.00f, 0.40f, 1.3f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SQRSQR, 1.0f, 0.60f,  7.0f,  500.0f, 3.0f, 2.8f,  220.0f,   2.0f,  300.0f, 0.00f,  260.0f, 2200.0f, 2.0f, 3.00f, 0.50f, 3.0f,  0.0f, 0.0f, 0, 0, 0},
+    /* 90s jungle pad voices: bukem pad, omni piano, metalheadz, jv choir */
+    {STAB_SAWSAW, 1.0f, 0.10f, 13.0f, 1250.0f, 0.9f, 1.4f, 1100.0f, 150.0f, 1400.0f, 0.85f, 1400.0f,  750.0f, 1.1f, 0.35f, 0.25f, 1.3f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SQRSAW, 1.0f, 0.05f,  4.0f, 1800.0f, 1.0f, 2.0f,  240.0f,   1.5f,  340.0f, 0.10f,  260.0f,    0.0f, 0.0f, 1.00f, 0.35f, 1.6f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SAWSQR, 1.6f, 0.20f, 11.0f,  860.0f, 1.5f, 1.2f, 1200.0f, 200.0f, 1600.0f, 0.80f, 1600.0f,  520.0f, 1.5f, 0.28f, 0.30f, 1.8f,  0.0f, 0.0f, 0, 0, 0},
+    {STAB_SINSQR, 2.0f, 0.00f,  8.5f, 2400.0f, 1.2f, 1.0f,  900.0f, 170.0f, 1500.0f, 0.78f, 1500.0f, 1100.0f, 1.3f, 0.45f, 0.25f, 1.2f,  0.0f, 0.0f, 0, 0, 0},
 };

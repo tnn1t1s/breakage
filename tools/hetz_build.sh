@@ -51,6 +51,11 @@ cd "$W/src"
 curl -fsS --max-time 60 "$BUNDLE_URL" -o "$W/bundle.tgz"
 [ "$(sha256sum "$W/bundle.tgz" | cut -d' ' -f1)" = "$BUNDLE_SHA" ] || { echo "bundle: hash mismatch"; exit 1; }
 tar xzf "$W/bundle.tgz"
+for P in tools/base_patches/*.diff; do   # our changes to fm1-base (not ours to push): applied over BASE_COMMIT
+  [ -f "$P" ] || continue
+  git -C base apply "$W/src/$P" || { echo "base patch $P: does not apply"; exit 1; }
+  echo "base patch $P applied"
+done
 
 if [ -n "${WEB_ONLY:-}" ]; then   # the browser emulator alone: no firmware, no device checks
   step "emsdk"

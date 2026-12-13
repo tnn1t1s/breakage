@@ -13,8 +13,9 @@
  *   stab_line(&v, ev, n)           the pattern (from the render, between blocks)
  *   stab_clock(&v, tick, spt)      every sample, from the render: the 16ths' chords (tick -1: stopped, all released)
  *   stab_chord(&v, notes, n, vel, samples)   a chord now, held that long
- *   stab_block(&v, out, n)         n samples into out (written), about -1..1 (n even; the voices are rendered at
- *                                  half the rate, 22.05 kHz, and interpolated up: they are low-passed anyway)
+ *   stab_block(&v, out, n)         n samples into out (written), about -1..1 (mono sum of stereo render)
+ *   stab_block_stereo(&v, l, r, n) n stereo samples into l, r (written), about -1..1 (n even; the voices are rendered
+ *                                  at half the rate, 22.05 kHz, air-lifted and interpolated up)
  *   stab_vary(src, n, var, out)    a pattern's variation (offbeat, push, half, echo, legato, ...)
  *
  * Needs, before it in the unity build: fastmath.h, fx.h, bass.c (its oscillators, envelopes, b_mtof). Float, no libm,
@@ -27,6 +28,7 @@
 #define STAB_MAXN 5                       /* a chord's notes */
 #define STAB_SLOTS 3                      /* chords sounding: the one playing, the one before in its release, and one
                                            * more let go fast (2 ms) when a third comes */
+#define STAB_ENS_N 128u                   /* stereo ensemble ring buffer length at 22.05 kHz (5.8 ms max delay) */
 
 enum { STAB_SAWSAW, STAB_SAWSQR, STAB_SQRSAW, STAB_SQRSQR, STAB_SAWSIN, STAB_SINSQR, STAB_NWAVES };
 extern const char *const STAB_WAVES_S[STAB_NWAVES];   /* "SAW SAW" .. (the low oscillator, then the high) */
@@ -60,6 +62,9 @@ float stab_lfo_at(int wave, float ph);                 /* -1..1 at ph (0..1 its 
 #define STAB_NCHORDS 12
 typedef struct { const char *name; uint8_t n; int8_t st[STAB_MAXN]; } stab_chord_t;
 extern const stab_chord_t STAB_CHORD[STAB_NCHORDS];
+#define STAB_NCHORDS_X 16                 /* chords an app may add (a pattern bank's: indexes STAB_NCHORDS..) */
+const stab_chord_t *stab_chord_at(uint32_t c);           /* chord c: a built-in one, an added one, else c % STAB_NCHORDS */
+void stab_chords_extra(const stab_chord_t *x, uint32_t n);   /* the added chords (0, 0: none) */
 
 typedef struct { uint8_t step, len; int8_t root; uint8_t chord, vel; } stab_ev_t;   /* a pattern's chord */
 
@@ -68,16 +73,16 @@ typedef struct {                          /* a chord's note: its oscillators */
     float b1, b2, inv_b1, inv_b2;         /* precomputed base increments and reciprocals at note-on (1 / HF) */
     float e1, e2;                         /* each oscillator's error, cents */
     float note, g;                        /* MIDI; its level (the top note's: from its random velocity) */
+    float gl, gr;                         /* constant-power stereo pan gains (mono-sum balanced) */
 } stab_note_t;
 
-typedef struct {                          /* a chord: its notes share one low-pass and the envelopes (cheap: the FM-1's
-                                           * CPU; the notes of a chord start and end together anyway) */
+typedef struct {                          /* a chord: its notes share stereo low-pass filters and the envelopes */
     stab_note_t nt[STAB_MAXN];
     uint8_t n, on;
     float vel;                            /* the filter envelope's: the chord's and its top note's, between */
     float wph;                            /* the wander's phase (turns) */
     bass_env_t amp, fenv;
-    fx_svf_t flt;
+    fx_svf_t flt, flt_r;
     uint32_t gate;                        /* samples till it releases (0: released or idle) */
     uint32_t age;
 } stab_voice_t;
@@ -86,11 +91,14 @@ typedef struct {
     stab_sound_t p;
     stab_voice_t v[STAB_SLOTS];
     float lim, lg;                        /* the limiter: the level it follows, its gain */
-    float hl;                             /* (the last half-rate sample: the voices run at 22.05 kHz) */
-    fx_svf_t notch;
+    float hl, hr;                         /* (the last half-rate samples: the voices run at 22.05 kHz) */
+    fx_svf_t notch, notch_r;
     fx_drive_t drv;
     float last_drive;
-    fx_dc_t dc;
+    fx_dc_t dc, dc_r;
+    float air_l, air_r;                   /* 1-pole LP state for high-frequency air shelf before 2x upsampling */
+    float ens_ph;                         /* stereo ensemble quadrature LFO phase (turns) */
+    int16_t ens_l[STAB_ENS_N], ens_r[STAB_ENS_N];   /* stereo ensemble delay lines (Q1.14, 512 B total) */
     float nz, nzt, nzph;                  /* the noise: its value (smoothed), where it goes, its phase to the next */
     uint32_t rnd, age;
     float shown_notch, shown_cut;         /* (for a view: the notch's Hz now; the newest voice's cutoff) */
@@ -105,6 +113,9 @@ typedef struct {
     int8_t up;                            /* semitones on every note (a variation's) */
     int32_t last16;
     int8_t last_ev;                       /* the event playing (-1: none) (a view's) */
+    uint8_t ens_w;                        /* stereo ensemble ring buffer write index (0..127) */
+    uint16_t ens_quiet;                   /* silent half-rate samples since last active voice (idle skip) */
+    volatile float xoct;                  /* an outside LFO on the cutoff, octaves (0: none; Breakage LFO page, PADS) */
 } stab_t;
 
 void stab_init(stab_t *v);
@@ -113,6 +124,7 @@ void stab_clock(stab_t *v, int32_t tick, float samples_per_tick);
 void stab_chord(stab_t *v, const int8_t *notes, int n, float vel, uint32_t samples);
 void stab_notes(const stab_t *v, const stab_ev_t *e, int8_t *notes);   /* an event's notes (STAB_CHORD[e->chord].n) */
 void stab_block(stab_t *v, float *out, uint32_t n);
+void stab_block_stereo(stab_t *v, float *out_l, float *out_r, uint32_t n);
 /* a pattern's variation (1..STAB_NVARS; 0: as it is) into out (32 at most), in step order; its count */
 #define STAB_NVARS 11
 extern const char *const STAB_VAR_NAME[STAB_NVARS];

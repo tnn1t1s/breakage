@@ -6,7 +6,7 @@ wait 300
 expect slots 0
 tap SAVE
 wait 100
-expect page 35
+expect page 36
 shot p0_page.png
 tap SAVE
 wait 100
@@ -24,7 +24,7 @@ wait 100
 expect slots 4
 expect slot 3
 expect slotnow 3
-expect page 35
+expect page 36
 shot p1_stored.png
 # a tap of SAVE never loads: back to the page it came from, the tempo stays
 tap HOME
@@ -75,7 +75,7 @@ wait 1200
 release SAVE
 wait 300
 expect slots 4
-expect page 35
+expect page 36
 tap PLAY
 wait 300
 expect slots 12
@@ -98,6 +98,13 @@ tapkey w9
 tapkey b0
 wait 100
 expect breakvar 0
+# turning PRESET from inside another section immediately opens the PRESET slots page
+tap EDIT
+wait 100
+expect page 1
+turn PRESET 1
+wait 100
+expect page 36
 tap HOME
 wait 100
 shot p4_main.png

@@ -42,7 +42,7 @@ typedef struct {
     jfx_sound_t p;
     float ph, lph, lv, lsm;               /* the oscillator's phase; the LFO's phase, its value (random: held), smoothed */
     float amp, fe;                        /* the level, the filter's envelope */
-    float vel, note;                      /* the note playing (semitones from the key) */
+    float vel, note, inv_len;             /* the note playing (semitones from the key); 1 / len */
     uint32_t gate, held, len;             /* samples till it lets go; since it began; its length */
     uint8_t on;
     fx_svf_t flt;
@@ -83,7 +83,7 @@ typedef struct {
     float thr, ratio, att, rel;           /* dB, :1, ms, ms */
     float env, g, gr;                     /* the level it follows; the gain now; its reduction, dB (a view's) */
     float c_thr, c_ratio, c_att, c_rel;
-    float c_ka, c_kr, c_slope, c_mk;
+    float c_ka, c_kr, c_slope, c_mk, c_g_mk;
 } jfx_comp_t;
 void jfx_comp_init(jfx_comp_t *c);
 void jfx_comp(jfx_comp_t *c, float *l, float *r, uint32_t n);

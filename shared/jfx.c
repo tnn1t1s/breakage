@@ -59,6 +59,7 @@ void jfx_note(jfx_t *v, float semis, float vel, uint32_t samples)
     v->vel = vel;
     v->gate = samples ? samples : 1u;
     v->len = v->gate;
+    v->inv_len = 1.0f / (float)v->len;
     v->held = 0;
     v->lph = 0.0f;                        /* the LFO restarts with the note (the siren's "restart: gate") */
     v->lv = jr(v) * 0.5f + 0.5f;
@@ -108,6 +109,13 @@ static inline float jblep(float t, float dt, float inv_dt)
 
 /* at half the rate (JH: 22.05 kHz, the old hits' own), then up between each two */
 #define JH (FX_FS * 0.5f)
+/* Division-free C1-smooth cubic soft-clip (3 muls, 0 divides) */
+static inline float jfx_tanhf(float x)
+{
+    float u = fm_clampf(x, -1.5f, 1.5f);
+    return u - u * u * u * (4.0f / 27.0f);
+}
+
 void jfx_block(jfx_t *v, float *out, uint32_t n)
 {
     const jfx_sound_t *p = &v->p;
@@ -125,8 +133,8 @@ void jfx_block(jfx_t *v, float *out, uint32_t n)
     }
     if (k != v->c_drive) {
         v->c_drive = k;
-        v->c_kn = 1.0f / fm_tanhf(k * 0.6f);
-        v->c_kb = fm_tanhf(k * 0.08f);
+        v->c_kn = 1.0f / jfx_tanhf(k * 0.6f);
+        v->c_kb = jfx_tanhf(k * 0.08f);
     }
     if (p->att != v->c_att) {
         v->c_att = p->att;
@@ -147,7 +155,7 @@ void jfx_block(jfx_t *v, float *out, uint32_t n)
     kn = v->c_kn; kb = v->c_kb; att = v->c_att_r; rk = v->c_rk; fk = v->c_fk; inv_q = v->c_inv_q;
     for (o = 0; o < n; o += JK) {
         uint32_t m = n - o < JK ? n - o : JK, h = m / 2u;
-        float t = v->len ? (float)v->held / (float)v->len : 1.0f, sw = jfx_sweep_at(p, t, v->flip), lw, pitch, inc, inv_inc, cut;
+        float t = v->len ? (float)v->held * v->inv_len : 1.0f, sw = jfx_sweep_at(p, t, v->flip), lw, pitch, inc, inv_inc, cut;
         if (!v->on) {                     /* (silent: the last sample down to 0, then nothing) */
             for (j = 0; j < m; j++)
                 out[o + j] = 0.0f;
@@ -223,15 +231,15 @@ void jfx_block(jfx_t *v, float *out, uint32_t n)
                 held += 2u;
                 hp = (y - fr * fs1 - fg * fs1 - fs2) * fh;
                 bp = fg * hp + fs1;
-                fs1 = fm_flush(fg * hp + bp);
+                fs1 = fg * hp + bp;
                 lp = fg * bp + fs2;
-                fs2 = fm_flush(fg * bp + lp);
+                fs2 = fg * bp + lp;
                 y = lp * amp * vel;
                 /* the tube, two stages (each a little bias: its even harmonics; its DC taken off) */
-                y = fm_tanhf(k * (y + 0.08f)) - kb;
+                y = jfx_tanhf(k * (y + 0.08f)) - kb;
                 d1 += (y - d1) * 0.0014f;
                 y = (y - d1) * kn06;
-                y = fm_tanhf(1.6f * y) * 0.8f;
+                y = jfx_tanhf(1.6f * y) * 0.8f;
                 /* the tilt: under and over 900 Hz, against each other */
                 tl += (y - tl) * 0.23f;
                 y = (tl * glo + (y - tl) * ghi) * 0.6f;
@@ -239,9 +247,9 @@ void jfx_block(jfx_t *v, float *out, uint32_t n)
                 out[o + 2u * j + 1u] = y;
                 hl = y;
             }
-            v->ph = ph; v->lp1 = lp1; v->hp1 = hp1; v->ck = ck; v->amp = amp; v->fe = fe;
-            v->d1 = d1; v->tl = tl; v->hl = hl;
-            v->flt.s1 = fs1; v->flt.s2 = fs2;
+            v->ph = ph; v->lp1 = fm_flush(lp1); v->hp1 = fm_flush(hp1); v->ck = fm_flush(ck); v->amp = amp; v->fe = fe;
+            v->d1 = fm_flush(d1); v->tl = fm_flush(tl); v->hl = hl;
+            v->flt.s1 = fm_flush(fs1); v->flt.s2 = fm_flush(fs2);
             v->gate = gate; v->held = held; v->rnd = rnd;
         }
         if (!v->gate && v->amp < 1e-4f)
@@ -328,13 +336,15 @@ void jfx_comp_init(jfx_comp_t *c)
     c->env = 0.0f;
     c->g = 1.0f;
     c->gr = 0.0f;
+    c->c_thr = -999.0f;
     c->c_ratio = -1.0f;
     c->c_att = c->c_rel = -1.0f;
+    c->c_g_mk = 1.0f;
 }
 void jfx_comp(jfx_comp_t *c, float *l, float *r, uint32_t n)
 {
     uint32_t o, j;
-    float ka, kr, slope, mk, env;
+    float ka, kr, slope, mk, g_mk, env;
     if (c->att != c->c_att) {
         c->c_att = c->att;
         c->c_ka = 1.0f - fm_expf(-1.0f / fm_maxf(c->att * 0.001f * FX_FS, 1.0f));
@@ -347,9 +357,10 @@ void jfx_comp(jfx_comp_t *c, float *l, float *r, uint32_t n)
         c->c_ratio = c->ratio;
         c->c_thr = c->thr;
         c->c_slope = 1.0f - 1.0f / fm_maxf(c->ratio, 1.0f);
-        c->c_mk = -c->thr * c->c_slope * 0.5f;
+        c->c_mk = fm_minf(-c->thr * c->c_slope * 0.25f, 4.0f);
+        c->c_g_mk = fm_db2lin(c->c_mk);
     }
-    ka = c->c_ka; kr = c->c_kr; slope = c->c_slope; mk = c->c_mk; env = c->env;
+    ka = c->c_ka; kr = c->c_kr; slope = c->c_slope; mk = c->c_mk; g_mk = c->c_g_mk; env = c->env;
     for (o = 0; o < n; o += JK) {         /* the level each sample; the gain each 16, moved across them */
         uint32_t m = n - o < JK ? n - o : JK;
         float g0 = c->g, g1, dg, g, over;
@@ -360,7 +371,7 @@ void jfx_comp(jfx_comp_t *c, float *l, float *r, uint32_t n)
         }
         over = (env > 1e-6f ? 6.0206f * fm_log2f(env) : -120.0f) - c->thr;
         c->gr = over > 0.0f ? over * slope : 0.0f;
-        g1 = fm_db2lin(mk - c->gr);
+        g1 = c->gr > 0.0f ? fm_db2lin(mk - c->gr) : g_mk;
         dg = (g1 - g0) * inv_m;
         g = g0;
         for (j = 0; j < m; j++) {
@@ -370,5 +381,5 @@ void jfx_comp(jfx_comp_t *c, float *l, float *r, uint32_t n)
         }
         c->g = g1;
     }
-    c->env = env;
+    c->env = fm_flush(env);
 }

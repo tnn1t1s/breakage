@@ -20,6 +20,7 @@ int32_t mc_advance(float *frac);                  /* this sample's tick since ba
 int mc_running(void);                             /* 1 running; 0 stopped (or never started) */
 int mc_armed(void);                               /* Start seen, waiting for its first tick */
 float mc_bpm(void);                               /* the smoothed tempo (0: no clock yet) */
+float mc_bpm_steady(void);                        /* jitter-suppressed tempo for delay/FX (fm1-x0x#51) */
 uint32_t mc_jitter_us(void);                      /* the last beat's worst tick gap off its average */
 uint32_t mc_count(int what);                      /* messages in: 0 clock, 1 Start, 2 Stop, 3 Continue */
 

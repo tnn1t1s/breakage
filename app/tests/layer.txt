@@ -32,10 +32,10 @@ wait 150
 expect page 2
 shot l0_brk1_time.png
 
-# Direct ARP shortcut opens BREAK 2 (page 38)
+# Direct ARP shortcut opens BREAK 2 (page 39)
 tap ARP
 wait 150
-expect page 38
+expect page 39
 shot l0_layer_rest.png
 
 # Pick break 3 (Think) + variation 2 while playing alongside Break 1 (Amen)
@@ -61,10 +61,10 @@ expect layerpitch 3
 expect layerpan 30
 shot l1_layer_live.png
 
-# ALGO switches to BREAK 2 TIME (page 39): FIT, BARS, NUDGE, XFADE
+# ALGO switches to BREAK 2 TIME (page 40): FIT, BARS, NUDGE, XFADE
 turn ALGO 1
 wait 150
-expect page 39
+expect page 40
 turn K1 1
 turn K2 1
 turn K3 3
@@ -107,11 +107,11 @@ expect mute 16
 tapkey w1
 wait 150
 expect mute 0
-turn SELECT 1
+tap SEL
 wait 150
 expect mixwin 1
 shot l4_mix_win1.png
-turn SELECT -1
+tap SEL
 wait 150
 expect mixwin 0
 turn ALGO 3
@@ -122,13 +122,13 @@ wait 150
 expect brk2mod 40
 shot l4_mix_mod.png
 
-# EDIT iterates cleanly: MIX -> BREAK 1 (1) -> BREAK 2 (38) -> BASS (4)
+# EDIT iterates cleanly: MIX -> BREAK 1 (1) -> BREAK 2 (39) -> BASS (4)
 tap EDIT
 wait 150
 expect page 1
 tap EDIT
 wait 150
-expect page 38
+expect page 39
 tap EDIT
 wait 150
 expect page 4

@@ -322,6 +322,10 @@ def pack_from_header(header_path: pathlib.Path) -> bytes:
     lens = [int(x) for x in re.search(r"BANK_LEN\[BANK_N\]\s*=\s*\{([^}]+)\}", txt).group(1).split(",")]
     if len(names) != 16 or len(lens) != 16:
         raise ValueError(f"expected 16 breaks in {header_path}")
+    m_rate = re.search(r"#define\s+BANK_RATE\s+(\d+)", txt)
+    if not m_rate or int(m_rate.group(1)) != BRKB_RATE:
+        raise ValueError(f"{header_path}: BANK_RATE must be {BRKB_RATE} (found {m_rate.group(1) if m_rate else 'none'}); "
+                         "Breakage banks are always {BRKB_RATE} Hz, so rebuild it from the loops".replace("{BRKB_RATE}", str(BRKB_RATE)))
     payload = bytearray()
     descs = bytearray()
     for k in range(16):
@@ -349,6 +353,8 @@ def inspect_brkb(blob: bytes) -> dict:
     magic, ver, count, rate, data_bytes, data_crc, hdr_crc = struct.unpack_from("<4sIIIIII", blob, 0)
     if magic != BRKB_MAGIC or ver != BRKB_VER or count != 16:
         raise ValueError(f"invalid BRKB header: magic={magic!r} ver={ver} count={count}")
+    if rate != BRKB_RATE:
+        raise ValueError(f"BRKB rate {rate} Hz: Breakage banks are always {BRKB_RATE} Hz; rebuild it from the loops")
     zeroed = blob[:24] + b"\x00\x00\x00\x00" + blob[28:hdr_sz]
     if (zlib.crc32(zeroed) & 0xFFFFFFFF) != hdr_crc:
         raise ValueError("BRKB header CRC mismatch")
@@ -422,12 +428,10 @@ def download_url(url: str, dst: pathlib.Path):
     dst.write_bytes(data)
 
 
-def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
-    """Upload a .brkb file to an FM-1 running Breakage over USB-MIDI using fm1-base's ota_read framing."""
-    blob = bank_path.read_bytes()
-    info = inspect_brkb(blob)
+def push_bank(blob: bytes, cmd: int, magic: bytes, what: str, port_name: str | None = None) -> None:
+    """Upload a bank (.brkb breaks, .patb patterns) to an FM-1 running Breakage over USB-MIDI: the unit reads the
+    file from the host with fm1-base's ota_read framing, then reads BRKB_OK_ADDR or BRKB_FAIL_ADDR | code."""
     file_crc = zlib.crc32(blob) & 0xFFFFFFFF
-
     sys.path.insert(0, str(ROOT / "base" / "tools"))
     sys.path.insert(0, str(HERE))
     import mido
@@ -436,9 +440,8 @@ def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
     from fm1_wire import port as find_port
 
     port = port_name or find_port(required=True)
-
-    print(f"uploading {bank_path.name} ({len(blob)} bytes, 16 breaks) to {port}...")
-    start_frame = B.frame(BRKB_CMD, struct.pack("<III", int.from_bytes(BRKB_MAGIC, "little"), len(blob), file_crc))
+    print(f"uploading {what} ({len(blob)} bytes) to {port}...")
+    start_frame = B.frame(cmd, struct.pack("<III", int.from_bytes(magic, "little"), len(blob), file_crc))
     with mido.open_input(port) as inp, mido.open_output(port) as out:
         time.sleep(0.05)
         while inp.poll():
@@ -459,18 +462,13 @@ def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
                 continue
             flags, addr, n = req
             t_last = time.time()
-            if addr == BRKB_OK_ADDR:
+            if addr == BRKB_OK_ADDR or (addr & 0xFF000000) == BRKB_FAIL_ADDR:
                 resp = I.response(addr, b"\x00" * n, flags)
                 out.send(mido.Message("sysex", data=list(resp[1:-1])))
-                print("\rdone: Breakage break bank uploaded and active!        ")
-                for s in info["slots"]:
-                    print(f"  {s['slot']:2d}. {s['name']:15s} ({s['nsamples']} samples, {s['nbytes']} B)")
-                return
-            if (addr & 0xFF000000) == BRKB_FAIL_ADDR:
-                code = addr & 0xFF
-                resp = I.response(addr, b"\x00" * n, flags)
-                out.send(mido.Message("sysex", data=list(resp[1:-1])))
-                sys.exit(f"\nFM-1 rejected break bank (error code {code})")
+                if addr == BRKB_OK_ADDR:
+                    print(f"\rdone: {what} uploaded and active.        ")
+                    return
+                sys.exit(f"\nFM-1 rejected the {what} (error code {addr & 0xFF})")
             chunk = blob[addr:addr + n]
             if len(chunk) < n:
                 chunk += b"\x00" * (n - len(chunk))
@@ -480,7 +478,16 @@ def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
             if pct != last_pct:
                 print(f"\ruploading {pct:3d}% ({addr + n}/{len(blob)} B)", end="", flush=True)
                 last_pct = pct
-    sys.exit("\ntimeout waiting for FM-1 (is Breakage with flash-bank support running?)")
+    sys.exit(f"\ntimeout waiting for FM-1 (is Breakage with {what} support running?)")
+
+
+def push_brkb(bank_path: pathlib.Path, port_name: str | None = None):
+    """Upload a .brkb file to an FM-1 running Breakage over USB-MIDI."""
+    blob = bank_path.read_bytes()
+    info = inspect_brkb(blob)
+    push_bank(blob, BRKB_CMD, BRKB_MAGIC, f"break bank {bank_path.name}", port_name)
+    for s in info["slots"]:
+        print(f"  {s['slot']:2d}. {s['name']:15s} ({s['nsamples']} samples, {s['nbytes']} B)")
 
 
 def build_from_entries(entries: list[dict], cache_dir: pathlib.Path, out_path: pathlib.Path,
@@ -502,9 +509,12 @@ def build_from_entries(entries: list[dict], cache_dir: pathlib.Path, out_path: p
             time.sleep(0.15)
         else:
             sys.exit(f"slot {e['slot']} ({name}): missing 'file' or 'url'")
+        tgt = round(BRKB_RATE * 240.0 / e["bpm"]) if e.get("bpm") else BRKB_TARGET_SAMPLES   # stored at its record's tempo
+        if tgt > BRKB_MAX_SAMPLES:
+            sys.exit(f"slot {e['slot']} ({name}): one bar at {e['bpm']} BPM is {tgt} samples, more than {BRKB_MAX_SAMPLES}")
         pcm, meta = process_break(src, bars=e.get("bars"), bar=e.get("bar", 1),
-                                  start_s=e.get("start_s"), dur_s=e.get("dur_s"))
-        print(f"  [{e['slot']:2d}/16] {name:15s} <- {src.name} ({meta['src_dur_s']}s, {meta['bars']} bar(s) ~{meta['src_bpm']} BPM -> 1 bar @ 170 BPM)")
+                                  start_s=e.get("start_s"), dur_s=e.get("dur_s"), target_samples=tgt)
+        print(f"  [{e['slot']:2d}/16] {name:15s} <- {src.name} ({meta['src_dur_s']}s, {meta['bars']} bar(s) ~{meta['src_bpm']} BPM -> 1 bar @ {e.get('bpm', 170)} BPM)")
         slots.append((name, pcm))
     blob = pack_brkb(slots)
     out_path.parent.mkdir(parents=True, exist_ok=True)

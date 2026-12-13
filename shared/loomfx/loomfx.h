@@ -102,11 +102,22 @@ int fx_awake(const fxslot_t *f);                            /* the slot works th
  * track 1..8, PB_METRO the metronome's click. release 0..127: 10 .. 1500 ms (60 = 107 ms, X0X's); accent
  * 0 / 1: a hit pumps by its velocity (0.5 .. 1 of the depth) or always fully. */
 enum { MS_EQ_LO, MS_EQ_MID, MS_EQ_HI, MS_RSV3, MS_CTYPE, MS_CAMT, MS_CTONE, MS_CMIX,
-       MS_PERC, MS_MEL, MS_COMP, MS_PUMP, MS_PUMP_BY, MS_PUMP_REL, MS_PUMP_ACC, MS_LEVEL, NMS };
+       MS_PERC, MS_MEL, MS_COMP, MS_PUMP, MS_PUMP_BY, MS_PUMP_REL, MS_PUMP_ACC, MS_LEVEL,
+       MS_SC_HPF, MS_SNARE, MS_SPLIT, MS_SOFT, NMS };
+/* (issues #12-15, the DUCK page; appended so an older project, without them, loads as before)
+ * MS_SC_HPF: COMP's detector high-passed (2-pole; 0 off, 1..127 = 30..300 Hz): the bass no longer drives the comp,
+ *            the audio path untouched (the bus comps' sidechain filter)
+ * MS_SNARE:  the snare's share of the duck in HITS>BASS and SPLIT>BASS (0..127 = 0..1 of PUMP's depth)
+ * MS_SPLIT:  SPLIT>BASS's crossover (0..127 = 60..300 Hz): the kick ducks the bass below it, the snare above it
+ * MS_SOFT:   the bass's attacks pulled down where a kick or snare lands (0..127 = 0..6 dB, ~25 ms), any mode */
+float master_sc_hz(int v);                    /* MS_SC_HPF's frequency (0: off) */
+float master_split_hz(int v);                 /* MS_SPLIT's */
 #define MS_NKNOB 12                   /* the knobs' places (EQ 0..3, color 4..7, out 8..11); MS_PUMP_BY.. the out page's list */
 enum { MC_OFF, MC_TAPE, MC_SAMPLER, NMC };   /* the master color's types */
 extern const char *const MC_NAME[NMC];
 enum { PB_KICK, PB_T1, PB_METRO = PB_T1 + 8, NPB };
+#define PB_HITS (PB_T1 + 1)                  /* Breakage: HITS>BASS (kick and snare duck the bass; #13) */
+#define PB_SPLIT (PB_T1 + 2)                 /* Breakage: SPLIT>BASS (kick ducks its sub, snare its mids; #14) */
 #define MS_PUMP_REL_DEF 60
 extern const char *const MS_NAME[NMS];
 typedef struct master master_t;

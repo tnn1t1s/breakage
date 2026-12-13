@@ -1,7 +1,7 @@
 # BREAKAGE
 
 Breakage is free firmware for the M-VAVE FM-1. It turns the FM-1 into a four-part jungle groovebox: two breaks,
-a bass line, SFX and pads, all locked to one clock, with a mixer, effects and an LFO. It is released under the
+a bass line, SFX and pads, all locked to one clock, with a mixer, effects and two LFOs. It is released under the
 MPL-2.0 licence.
 
 ---
@@ -39,8 +39,8 @@ There are five parts, each with its own keys and its own strip on the mixer:
 | Pads | 16 two-bar chord patterns (dub offbeat, bukem, rave and more), with variations. |
 
 The parts feed a delay, a reverb and a mod effect (chorus, phaser or lofi), then a master section with a
-compressor, a pump, tone controls and a limiter. One LFO, locked to the clock, can sweep a filter on the bass or on
-the breaks.
+compressor, a pump, tone controls and a limiter. Two LFOs, locked to the clock, can sweep a filter on the bass, the
+pads or the breaks.
 
 Breakage keeps your settings by itself, and has 8 scene slots for whole setups you can load on the bar.
 
@@ -111,16 +111,16 @@ K1 to K4 do on the page showing.
 | Black keys 1 to 11 | The variations of the part on screen. |
 | K1 to K4 | The four values at the bottom of the screen. |
 | MASTER | The volume. |
-| SELECT | In Pads: the pad sound. In LFO: an LFO preset. On REVERB: the reverb type. On MOD: chorus, phaser or lofi. On MIX: right shows strips 2 to 5, left strips 1 to 4. On PITCH: shows bar 1 or bar 2. |
+| SELECT | The next or previous section, in a ring: home, Break 1, Break 2, Bass, SFX, Pads, Mix, FX, LFO, GLO. |
 | ALGORITHM | The pages within the section, round and back to its first page. |
-| PRESET | Picks a scene slot, from any page, and opens the scenes page. It loads nothing by itself. |
+| PRESET | On home: picks a scene slot. In Bass: the sound of the line playing. In Pads: the pad sound. In LFO: the preset of the LFO on screen (hold SEL). On FX and REVERB: the reverb type. On MOD: chorus, phaser or lofi. On TONE: the colour type. |
 | EDIT | The parts in turn: Break 1, Break 2, Bass, SFX, Pads, Mix, then Break 1 again. From any other page it opens Break 1. |
 | ARP | Break 2. Press again for home. |
 | FX, LFO, GLO | Open that section. Press again for home. |
 | HOME | The home page. |
 | ENV | The part's time or envelope page. Press again to go back. |
 | SAVE | The scenes page. Press again to go back. |
-| SEL | Hold it and turn a knob for fine steps. |
+| SEL | Tap: on MIX, shows strips 1 to 4 or 2 to 5; on PITCH, shows bar 1 or bar 2; on the scenes page, loads the slot picked. |
 | PLAY | Starts and stops the internal clock, from bar 1. |
 | OCT- and OCT+ | The pitch or octave of the part on screen (see each page). Both together: back to 0. |
 | SEQ, REC | Nothing in Breakage. |
@@ -152,7 +152,7 @@ other pages. Levels run from -30 dB to +6 dB; turn below -30 dB for OFF. Sends a
 
 The top line shows the tempo, INT or SYNC, and the bar and beat. Under it, Break 1's name and waveform, with the
 slice playing lit. A badge on the right shows, in this order of priority: the break coming in next, the break on
-Break 2, where the LFO is routed, the variation playing, or SLICE.
+Break 2, where the LFO is routed (LFO 1's, or LFO 2's when LFO 1 is off), the variation playing, or SLICE.
 
 The five tiles are B1, B2, BAS, SFX and PAD, in the mixer's order. Each shows a level meter, the pattern playing
 (P and its number, with + when several keys are set) and a dot when a variation plays. A tile shows REST when no
@@ -210,7 +210,7 @@ Bar 1's steps play on one bar, bar 2's on the next, and so on. All at 0, the bre
 | K2 BAR | The whole bar's pitch, -12 to +12 semitones, added to every step. |
 | K3 MODE | S950, the way an Akai S950 sampler repitches, or CLEAN, with cubic interpolation. |
 | K4 TAIL | For a step pitched up: CUT ends it at the end of its slice, leaving a gap; RUN reads on into the next slice. |
-| SELECT | Shows bar 1 or bar 2. |
+| SEL tap | Shows bar 1 or bar 2. |
 | OCT- and OCT+ | The step's pitch down or up 12. Both: 0. Both held for a second with no step held: the bar shown cleared. |
 
 The keys light where a step is pitched. The one picked blinks, and the one playing glows.
@@ -220,15 +220,20 @@ The keys light where a step is pitched. The one picked blinks, and the one playi
 ![The BASS FILTER page on the reese sound: CUT 337, REZ 2.1, ENV 300, DECAY 77 ms](../img/bass.png "BASS FILTER")
 
 The white keys pick one of 16 bass lines, the black keys its variants. Lines are two bars long, so a new one comes
-in every other bar line. Each line has its own sound, one of 8: 808, reese, foghorn, fm, womp, wobble, sub and neuro.
-The knobs edit the sound of the line playing, live.
+in every other bar line. Each line plays one of 8 sounds: 808, reese, foghorn, fm, womp, wobble, sub and neuro.
+PRESET changes the sound of the line playing; that choice is kept at power-off and in scenes. The knobs edit that
+sound, live.
 
 The view, BASS LINE, shows the line's steps. Its knobs work the BASS FILTER page. ENV opens BASS FILTER too.
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | BASS FILTER | CUT, 40 Hz to 9 kHz | REZ, 0.5 to 12 | ENV, -2000 to +4000 Hz | DECAY, 5 to 1500 ms |
-| BASS MOTION | LFO, OFF or 2 BAR to 1/32, 3CYCLE, 3CYC 2B | DEPTH, 0 to 4000 Hz | DRIVE, 1 to 10 | SUB, 0 to 100 |
+| BASS MOTION | GLIDE, 0 to 500 ms | RELEASE, 5 to 2000 ms | DRIVE, 1 to 10 | SUB, 0 to 100 |
+
+The bass sound has no LFO of its own: to move its filter, route LFO 1 or LFO 2 to BASS. BASS MOTION shows the
+glide (how a note slides up from the one before) above the release (how the note falls away), and the drive's
+curve with the sub beside them.
 
 OCT- and OCT+ move the bass line an octave, from -1 to +1.
 
@@ -236,8 +241,9 @@ OCT- and OCT+ move the bass line an octave, from -1 to +1.
 
 ![The PADS view: the dub stab sound, the dub offbeat pattern, F MIN9](../img/pads.png "PADS")
 
-Chord stabs and pads. The white keys pick one of 16 two-bar chord patterns, the black keys their variations. SELECT
-picks one of 6 sounds: dub stab, analog, rave, deep pad, glass and hollow. ENV opens PAD ENV.
+Chord stabs and pads. The white keys pick one of 16 two-bar chord patterns, the black keys their variations. PRESET
+picks one of 10 sounds: dub stab, analog, rave, deep pad, glass, hollow, bukem pad, omni piano, metalheadz and
+jv choir. ENV opens PAD ENV.
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
@@ -267,7 +273,7 @@ effects. ENV opens SFX ENV.
 | SFX TONE | CUT, 60 Hz to 9 kHz | REZ, 0.5 to 10 | DRIVE, 1 to 10 | TILT, -100 to +100 |
 | SFX ENV | ATTACK, 0.5 to 2000 ms | RELEASE, 10 to 4000 ms | F ENV, OFF to 6 octaves | F DECAY, 10 to 3000 ms |
 | SFX COMP | THRESH, -40 to 0 dB | RATIO, 1:1 to 20:1 | ATTACK, 0.1 to 100 ms | RELEASE, 10 to 1000 ms |
-| SFX DELAY | TIME, 1/32 to 1/4 | REPEATS, 0 to 100 | TONE | MIX, 0 to 100 |
+| SFX DELAY | TIME, 1/32 to 1/4 | REPEATS, 0 to 100 | TONE (hold OCT-: LOW CUT) | MIX, 0 to 100 |
 
 OCT- and OCT+ move PITCH by 12 semitones, within -24 to +24.
 
@@ -275,8 +281,8 @@ OCT- and OCT+ move PITCH by 12 semitones, within -24 to +24.
 
 ![The MIX DELAY page: the delay sends of the five strips](../img/mix.png "MIX DELAY")
 
-Five strips, in this order: BRK1, BRK2, BASS, SFX, PADS. The four knobs work four strips at a time: turn SELECT
-right for strips 2 to 5, left for strips 1 to 4. White keys 1 to 5 mute and unmute the five strips. A key is lit while its strip is
+Five strips, in this order: BRK1, BRK2, BASS, SFX, PADS. The four knobs work four strips at a time: strips 1 to 4,
+or tap SEL for strips 2 to 5. White keys 1 to 5 mute and unmute the five strips. A key is lit while its strip is
 heard. A muted strip's sends go quiet too.
 
 | Page | What K1 to K4 set |
@@ -291,50 +297,82 @@ heard. A muted strip's sends go quiet too.
 ![The MASTER page: COMP 31, PUMP 5.7 dB, REL 72 ms, LEVEL -1.4 dB](../img/master.png "MASTER")
 ![The REVERB page on STUDIO M: SIZE 93, DECAY 58, TONE 53, DAMP 9](../img/reverb.png "REVERB")
 
-FX opens the effects. The first page, FX, shows the effects at work. Its knobs work MASTER. Turn ALGORITHM for the other
-pages.
+FX opens the effects. The first page, FX, shows the effects at work. Its knobs work MASTER, and PRESET there picks
+the reverb type. Turn ALGORITHM for the other pages.
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | MASTER | COMP, 0 to 100 | PUMP, OFF to 24 dB | RELEASE, the pump's release | LEVEL into the limiter, OFF to about +6 dB |
-| TONE | LOW, -12 to +12 dB | MID, -12 to +12 dB | HIGH, -12 to +12 dB | TAPE, the tape colour's amount, OFF to 100 |
-| DELAY | TIME, 1/32 to 1/4, with dotted and triplet times | REPEATS, 0 to 100 | TONE, 800 Hz to about 19 kHz | WIDTH, 0 to 100 |
+| DUCK | SC HPF, OFF or 30 to 300 Hz | SNARE, 0 to 100 | SPLIT, 60 to 300 Hz | SOFTEN, OFF to 6 dB |
+| TONE | LOW, -12 to +12 dB | MID, -12 to +12 dB | HIGH, -12 to +12 dB | TAPE, the colour's amount, OFF to 100 |
+| DELAY | TIME, 1/32 to 1/4, with dotted and triplet times | REPEATS, 0 to 100 | TONE, 800 Hz to about 19 kHz (hold OCT-: LOW CUT) | WIDTH, 0 to 100 |
 | REVERB | SIZE | DECAY (MOTION on plate) | TONE | DAMP |
 | MOD | Four knobs that depend on the effect: see below | | | |
 
 The pump ducks the bass and the pads on every beat. The delay and reverb tails are not ducked.
 
-On TONE, turning TAPE up from OFF turns the tape colour on, and turning it back to OFF turns it off. On REVERB,
-SELECT picks one of 11 reverbs: plate, room, studio S, studio M, studio L, hall, half echo, space echo, chaos echo,
-one echo and lush. On MOD, SELECT picks chorus (RATE, DEPTH, FEEDBACK, WIDTH), phaser (FREQ, DEPTH, RATE, FEEDBACK) or lofi (RATE, BITS, SMOOTH,
+SELECT on MASTER or DUCK picks what the pump follows:
+
+- KICK>BASS: Break 1's kicks duck the bass.
+- HITS>BASS: its kicks and its snares duck the bass. SNARE sets how much of PUMP the snares get.
+- SPLIT>BASS: the kicks duck only the bass below SPLIT, the snares only the bass above it. The bass keeps its body
+  and its growl except where each drum lives.
+- KICK>ALL: the kicks duck the bass and the pads.
+- BEAT>ALL: every beat of the clock ducks the bass and the pads.
+
+DUCK's other two knobs work in every mode:
+
+- SC HPF high-passes what the compressor listens to, not what you hear. With it on, the bass no longer pulls the
+  compressor down, so a snare that lands on a bass note keeps its crack. Start at about 100 to 150 Hz.
+- SOFTEN pulls down only the bass's own attacks, for about 25 ms, where a kick or a snare lands. It is subtler than
+  the pump.
+
+Hold OCT- (SHIFT) and turn TONE on DELAY, or on SFX DELAY, for LOW CUT: a high-pass on what goes into that delay,
+OFF (20 Hz) to 8 kHz, about 150 Hz at first. It keeps the kick and the bass out of the echoes, so the repeats stay
+thin as they build, the dub way. TONE alone is the repeats' low-pass, as before. Presets keep both delays' LOW CUT.
+
+On TONE, PRESET picks the colour type: off, tape or sampler. On REVERB, PRESET picks one of 11 reverbs: plate,
+room, studio S, studio M, studio L, hall, half echo, space echo, chaos echo, one echo and lush. On MOD, PRESET
+picks chorus (RATE, DEPTH, FEEDBACK, WIDTH), phaser (FREQ, DEPTH, RATE, FEEDBACK) or lofi (RATE, BITS, SMOOTH,
 WIDTH). The reverb and mod knobs run from 0 to 100.
 
 ### LFO
 
 ![The LFO OUT page on the slow riser preset: ROUTE BRK 1, DEPTH 2.0 OCT, CUT 283, REZ 5.0](../img/lfo.png "LFO OUT")
 
-One LFO in three stages, locked to the clock. Each stage has its own rate, shape and length. LFO opens it; the
-view shows the cycle and where it is now, and its knobs work LFO OUT. SELECT picks one of 10 presets: speed up,
-speed up 2, slow riser, faster still, slow down, wub to trip, triplet roll, neuro switch, end fill and half-time.
+Two LFOs, LFO 1 and LFO 2, the same as each other. Each is three stages locked to the clock, each stage with its own
+rate, shape and length, and each LFO has its own ROUTE, DEPTH, CUT, REZ and preset. LFO opens the section; the view
+shows the cycle and where it is now, and its knobs work the OUT page.
+
+Tap SEL to switch between LFO 1 and LFO 2. The page title starts with the one you are editing (LFO 1, LFO 1 OUT,
+LFO 1 STAGE 1, and so on), the line under it reads LFO 1 TO BASS or LFO 2 TO BRK 1, and SEL stays lit while LFO 2 is
+on screen. Hold SEL and turn PRESET to pick one of 10 presets for the LFO on screen: speed up, speed up 2, slow
+riser, faster still, slow down, wub to trip, triplet roll, neuro switch, end fill and half-time.
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| LFO OUT | ROUTE: BASS, BRK 1, BRK 2 or DRUMS (both breaks) | DEPTH, OFF to 6 octaves | CUT, 40 Hz to 9 kHz | REZ, up to 12 |
-| STAGE 1, 2, 3 | RATE, 2 BAR to 1/32 | SHAPE: sine, tri, square, saw up, saw down | LENGTH, 1 to 32 sixteenths | SPAN: AS SET or 2 BARS |
+| LFO 1 OUT, LFO 2 OUT | ROUTE: BASS, BRK 1, BRK 2, DRUMS (both breaks), PADS or NONE | DEPTH, OFF to 6 octaves | CUT, 40 Hz to 9 kHz | REZ, up to 12 |
+| STAGE 1, 2, 3 | RATE, 8 BAR to 1/32 | SHAPE: sine, tri, square, saw up, saw down, flat | LENGTH, 1 to 128 sixteenths | SPAN: AS SET, 2, 4, 8, 16 or 32 BARS |
 
-On the bass, the LFO moves the bass sound's own filter, and CUT and REZ are that sound's. On a break, it moves a
-low-pass filter of its own, from CUT up DEPTH octaves.
+On the bass, an LFO moves the bass sound's filter, and CUT and REZ are that sound's. On the pads, it moves the
+pads' filter. On a break, it moves a low-pass filter of its own, from CUT up DEPTH octaves. With DEPTH OFF, that
+filter stays at CUT and REZ. With ROUTE set to NONE, that LFO and any break filter it owned are completely off.
+
+Both LFOs can go to the same place: their movements add, in octaves. Two LFOs of 1 octave each on the bass open its
+filter up to 2 octaves when both are at the top. When both are routed to the same break, its low-pass uses the CUT
+and REZ of LFO 1; LFO 2's CUT and REZ apply only where LFO 2 is the one routed there. A common split is LFO 1 on the
+pads or a break and LFO 2 on the bass.
 
 ### Scenes
 
 ![The scenes page: slot 3 just stored, slots 1 to 8 below](../img/scenes.png "The scenes page (PRESET)")
 
 Eight slots, each holding a whole setup: every part's keys, levels, sends and mutes, the sounds as you edited
-them, the effects, the master, the LFO, the break settings and the tempo. The break bank is not part of a scene.
+them, the effects, the master, both LFOs, the break settings and the tempo. The break bank is not part of a scene.
 
-SAVE opens the page, titled PRESET. Turning PRESET opens it too. Press SAVE again, HOME or another section's button to go back.
+SAVE opens the page, titled PRESET. Press SAVE again, HOME or another section's button to go back.
 
-- **Load:** press white key 1 to 8. Turning PRESET only picks a slot; it loads nothing. Stopped, it loads at once. Playing,
+- **Load:** press white key 1 to 8, or turn PRESET to pick a slot and tap SEL. Stopped, it loads at once. Playing,
   it loads at the next bar line set by LOAD on the GLO page (every 1, 2 or 4 bars). The screen counts down to it.
 - **Store:** hold SAVE and press white key 1 to 8, from any page. Or hold SAVE alone for a second to store in the
   slot picked. While playing, the scene is taken at once and written when the clock stops, because writing to

@@ -11,7 +11,9 @@ spin K1 32
 spin K2 50
 turn ALGO 3
 wait 50
-spin SELECT -1
+press SEL
+spin PRESET -1
+release SEL
 tap HOME
 tap EDIT
 tap EDIT
@@ -47,13 +49,19 @@ wait 50
 tap PLAY
 wav storm.wav
 wait 2500
-turn SELECT 1
+press SEL
+turn PRESET 1
+release SEL
 wait 2500
-turn SELECT 2
+press SEL
+turn PRESET 2
+release SEL
 wait 2500
 spin K3 20
 wait 2000
-turn SELECT 2
+press SEL
+turn PRESET 2
+release SEL
 wait 2500
 tap PLAY
 wait 1500

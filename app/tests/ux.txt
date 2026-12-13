@@ -96,7 +96,7 @@ expect page 2
 wait 1500
 tap GLO
 wait 100
-expect page 36
+expect page 37
 expect ledlit 32
 shot u3_glo.png
 turn K1 1
@@ -116,7 +116,7 @@ shot u4_glo_load.png
 # FACTORY: armed by K1, reset by CONFIRM (K4); leaving the page disarms
 turn ALGO 1
 wait 100
-expect page 37
+expect page 38
 turn K1 1
 wait 100
 expect factarm 1

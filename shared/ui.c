@@ -37,6 +37,18 @@ static void cat(char *d, const char *s)
     *d = 0;
 }
 
+static void cat_n(char *d, uint32_t cap, const char *s)
+{
+    uint32_t i = 0;
+    if (!cap)
+        return;
+    while (i < cap - 1u && d[i])
+        i++;
+    while (s && *s && i < cap - 1u)
+        d[i++] = *s++;
+    d[i] = 0;
+}
+
 static void s_text(int32_t v, char *b) { if (v < 0) { *b++ = '-'; v = -v; } else if (v > 0) *b++ = '+'; u_text((uint32_t)v, b); }
 
 /* numbers for the knobs' boxes: Hz (1.2k above 1000), one decimal, dB (below -30: OFF), 0..127 as 0..100, upper case */
