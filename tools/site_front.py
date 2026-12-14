@@ -61,6 +61,19 @@ def nav_for(front, here):
     return nav
 
 
+# Installing needs Web MIDI with SysEx: Safari has none, nor does any browser on iPhone or iPad. fm1-base says so only
+# after its check, below the Install button; this says it first, at the top, in both of the page's languages.
+NOMIDI = """<div class="nomidi" id="nomidi" role="alert" hidden>
+    <p lang="en">This browser can't install Breakage: it has no Web MIDI. Open this page in Chrome or Edge on a computer
+    (Mac, Windows or Linux). Safari can't, and no browser on iPhone or iPad can.
+    You can still <a href="../emu/">play Breakage in this browser</a>.</p>
+    <p lang="ja">このブラウザでは Breakage をインストールできません（Web MIDI がありません）。パソコン（Mac・Windows・Linux）の
+    Chrome か Edge でこのページを開いてください。Safari と、iPhone・iPad のブラウザでは使えません。
+    <a href="../emu/">このブラウザでも Breakage を演奏できます</a>。</p>
+  </div>
+  <script>if (!navigator.requestMIDIAccess) document.getElementById("nomidi").hidden = false;</script>"""
+
+
 def bust(out):
     """Give the emulator's app.js an address that changes with its contents: browsers keep a module they have
     once loaded under the same address, so a changed app.js would otherwise not be seen."""
@@ -100,6 +113,10 @@ def theme(out, front):
                 raise SystemExit(f"{f}: the installer's warning line changed: put the Guide link elsewhere")
             html = html.replace(warn, warn + '\n  <p class="small guide-link">How it works, how to go back to the stock firmware, '
                                 'and what to do if the FM-1 won\'t start: <a href="../manual/#install">Guide, Install</a>.</p>')
+            lang = '<button type="button" class="lang" id="lang" lang="ja">'
+            if html.count(lang) != 1:
+                raise SystemExit(f"{f}: the installer's language button changed: put the browser notice elsewhere")
+            html = html.replace(lang, NOMIDI + "\n  " + lang)
         f.write_text(html, encoding="utf-8")
         done.append(name)
     print(f"themed: {', '.join(done) or 'none'}")

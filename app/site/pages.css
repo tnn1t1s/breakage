@@ -48,3 +48,8 @@ body.install main h1, body.manual main h1, body.mirror main h1 { position: absol
    the page keeps what you need while installing */
 body.install p[data-t="direct"], body.install p[data-t="back"],
 body.install p.small:has(> span[data-t="brick"]), body.install p.small:has(a[href*="m-vave.com"]) { display: none; }
+
+/* the installer, in a browser without Web MIDI (tools/site_front.py): first thing on the page, in the page's language */
+body.install .nomidi { border: 2px solid var(--accent); padding: 14px 18px; margin: 0 0 20px; max-width: 40rem; }
+body.install .nomidi p { margin: 0; font-size: 19px; line-height: 1.45; color: var(--fg); }
+html[lang="ja"] body.install .nomidi p[lang="en"], html:not([lang="ja"]) body.install .nomidi p[lang="ja"] { display: none; }
