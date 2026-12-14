@@ -9,6 +9,29 @@ const HDR = 28 + 16 * 28;                      // brkb_hdr_t: 7 words, then 16 s
 
 let node = null, bank = null, demo = null, ui = null;
 
+// What a first visit finds in the store, written before the page hands the store to the firmware (this module is
+// imported before that, and its top level is awaited): the settings from a set-up patch (app/web/emu/initial.json,
+// object 2, OBJ_STATE) and the 8 PRESET slots (OBJ_SLOT0.., objects 3 to 10) from the presets made for the demo
+// bank (presets/index.json, in its order). tools/site_front.py publishes both under presets/. Only what is missing
+// is filled, so a visitor's own settings and stored slots are left alone; after Factory reset they come back.
+const STORE_KEY = "breakage-emu-store", OBJ_STATE = 2, OBJ_SLOT0 = 3, NSLOT = 8;
+const b64 = (hex) => { let s = ""; for (let i = 0; i < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16)); return btoa(s); };
+const blobOf = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).then((j) => (j && j.blob) || null).catch(() => null);
+try {
+  const store = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+  const want = [];
+  if (!store[OBJ_STATE]) want.push([OBJ_STATE, "../presets/initial.json"]);
+  const missing = [...Array(NSLOT).keys()].filter((k) => !store[OBJ_SLOT0 + k]);
+  if (missing.length) {
+    const list = await fetch("../presets/index.json").then((r) => (r.ok ? r.json() : [])).catch(() => []);
+    for (const k of missing) if (list[k]) want.push([OBJ_SLOT0 + k, "../presets/" + list[k].file]);
+  }
+  const got = await Promise.all(want.map(([, url]) => blobOf(url)));
+  let changed = false;
+  want.forEach(([obj], n) => { if (got[n]) { store[obj] = b64(got[n]); changed = true; } });
+  if (changed) localStorage.setItem(STORE_KEY, JSON.stringify(store));
+} catch { /* no storage, or nothing published: the firmware's defaults and empty slots */ }
+
 // ---------------------------------------------------------------- the bank file (app/app.c brkb_hdr_t)
 const CRC = (() => {
   const t = new Uint32Array(256);
@@ -163,13 +186,14 @@ function build(ac) {
 .bk button, .bk label.pick { font: inherit; font-weight: 600; padding: .45rem .9rem; border-radius: 8px; border: 1px solid var(--ink); background: transparent; color: var(--ink); cursor: pointer; }
 .bk ol { list-style: none; padding: 0; margin: .8rem 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .2rem 1rem; }
 .bk ol b { display: inline-block; min-width: 1.6em; color: var(--accent); }
-.bk .note { font-weight: 600; }`;
+.bk .note { font-weight: 600; }
+.bk-hint { margin: .8rem 0 0; color: var(--muted); }`;
   document.head.append(css);
   const s = document.createElement("section");
   s.className = "bk";
   s.setAttribute("aria-labelledby", "bk-h");
   s.innerHTML = `<h2 id="bk-h">The breaks</h2>
-<p>The demo plays 16 breaks from 90s jungle records. Put your own loops on the keys instead: drop up to 16 here
+<p>The demo is loaded with 16 classic jungle breaks. Put your own loops on the keys instead: drop up to 16 here
 (WAV, FLAC or MP3). They go on keys 1 up, each cut to one bar and fitted to 170 BPM, as on a real FM-1.
 Your files stay on this computer.</p>
 <div class="drop" id="bk-drop">Drop loops here, or
@@ -180,6 +204,12 @@ Your files stay on this computer.</p>
 <ol id="bk-list" aria-label="The breaks on the white keys"></ol>`;
   const at = document.getElementById("speak");
   at ? at.before(s) : document.body.append(s);
+  // the panel's mouse latch (fm1-base: Shift-click or right-click holds a key or button down until clicked again) is
+  // told only to screen readers there; chains and held steps need it, so say it under the panel
+  const hint = document.createElement("p");
+  hint.className = "bk-hint";
+  hint.textContent = "Space plays and stops. Hold Shift and click keys or buttons to hold several down at once, as with fingers; let go of Shift to let go of them.";
+  s.before(hint);
   ui = { note: s.querySelector("#bk-note"), list: s.querySelector("#bk-list"), back: s.querySelector("#bk-back"),
     save: s.querySelector("#bk-save") };
   const drop = s.querySelector("#bk-drop");
@@ -197,9 +227,81 @@ Your files stay on this computer.</p>
   });
 }
 
+// Space plays and stops, as in a DAW: a press of PLAY through the panel's own P shortcut (fm1-base's emulator, which
+// keeps its key handling to itself). Taken before the page sees it, so a focused button or key doesn't get it;
+// not in a text field, and not when the panel's shortcuts are turned off.
+function spacePlays() {
+  const controls = document.getElementById("controls"), on = document.getElementById("shortcuts");
+  addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || (on && !on.checked)) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.repeat) return;
+    controls.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyP", key: "p", bubbles: true }));
+  }, true);
+  addEventListener("keyup", (e) => {
+    if (e.code !== "Space") return;
+    dispatchEvent(new KeyboardEvent("keyup", { code: "KeyP", key: "p" }));
+  }, true);
+}
+
+// Shift is the hand holding keys down: fm1-base's Shift-click keeps a key or button held until it is clicked again,
+// which leaves a chain's keys held for good (a plain tap then adds to the chain instead of picking a new pattern).
+// Letting go of Shift lets go of every one, as lifting the fingers would: the chain stays set, and the next tap picks
+// afresh. A plain press on a held one is fm1-base's own way to let it go.
+function shiftHolds() {
+  addEventListener("keyup", (e) => {
+    if (e.key !== "Shift") return;
+    // fm1-base marks a held key only on its drawing (#panel); press the control under the drawing's centre
+    const hits = [...document.querySelectorAll("#controls .hit")];
+    for (const g of document.querySelectorAll("#panel .latched")) {
+      const r = g.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const h = hits.find((el) => { const b = el.getBoundingClientRect(); return x >= b.left && x < b.right && y >= b.top && y < b.bottom; });
+      if (h) h.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1 }));
+    }
+  });
+}
+
+// A click lasts at least 60 ms. fm1-base's panel lets go of a key the moment the mouse comes up, and the firmware reads
+// the keys every 16 ms: a quick click (a trackpad tap is a few ms) can fall between two reads and never land, so a
+// tap meant to replace a chain does nothing. Its keyboard path already holds a press 50 ms; this does the same for
+// the mouse by holding back a release that comes too soon.
+function clicksLand() {
+  const device = document.getElementById("device"), down = new Map(), late = new WeakSet(), MIN = 60;
+  device.addEventListener("pointerdown", (e) => down.set(e.pointerId, performance.now()), true);
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    device.addEventListener(type, (e) => {
+      if (late.has(e)) return;
+      const wait = MIN - (performance.now() - (down.get(e.pointerId) ?? -1e9));
+      if (wait <= 0) return;
+      e.stopImmediatePropagation();
+      setTimeout(() => {
+        const again = new PointerEvent(type, { pointerId: e.pointerId, bubbles: true });
+        late.add(again);
+        e.target.dispatchEvent(again);
+      }, wait);
+    }, true);
+  }
+}
+
+// The focus ring on the panel only for Tab: a clicked knob or key keeps the focus, and Space (which now plays) or a
+// shortcut letter would otherwise draw a ring round it. Tab brings the ring back; a click puts it away again.
+function quietFocus() {
+  const css = document.createElement("style");
+  css.textContent = "body:not(.tabbing) #controls :focus-visible, body:not(.tabbing) #controls:focus-visible { outline: none; box-shadow: none; }";
+  document.head.append(css);
+  addEventListener("keydown", (e) => { if (e.key === "Tab") document.body.classList.add("tabbing"); }, true);
+  addEventListener("pointerdown", () => document.body.classList.remove("tabbing"), true);
+}
+
 export async function attach(ctx) {
   node = ctx.node;
   build(ctx.ac);
+  spacePlays();
+  shiftHolds();
+  clicksLand();
+  quietFocus();
   ui.note.textContent = "Loading the breaks…";
   // the firmware must be running before a bank can go in: the page's first frame comes after it boots
   for (let t = 0; !window.emuLast && t < 300; t++) await new Promise((r) => setTimeout(r, 100));

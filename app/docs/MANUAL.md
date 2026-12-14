@@ -36,7 +36,7 @@ There are five parts, each with its own keys and its own strip on the mixer:
 | Break 2 | A second break on top, from the same 16. It rests until you pick one. |
 | Bass | 16 two-bar bass lines on the white keys, 11 variants of each on the black keys. |
 | SFX | 16 jungle sound effects (wheel up, dub siren, air horn, rewind and more) as two-bar patterns, with variations. |
-| Pads | 16 two-bar chord patterns (dub offbeat, bukem, rave and more), with variations. |
+| Pads | 16 two-bar chord patterns (dub offbeat, min9 maj9, rave and more), with variations. |
 
 The parts feed a delay, a reverb and a mod effect (chorus, phaser or lofi), then a master section with a
 compressor, a pump, tone controls and a limiter. Two LFOs, locked to the clock, can sweep a filter on the bass, the
@@ -63,8 +63,10 @@ Installing can lose the settings and scenes Breakage has saved, so back them up 
 (see [Presets over USB](#presets-over-usb)). A break bank you have uploaded stays in its own part of the flash and survives firmware
 updates.
 
-The installer also offers m-bootloader, an open bootloader by Julius Vitkauskas. It is optional. The installer
-page explains what it does.
+The installer also offers m-bootloader, an open bootloader by Julius Vitkauskas (MIT). It is optional. It
+replaces M-VAVE's bootloader and stays through firmware updates: hold PLAY while switching on for its recovery menu,
+or REC for update mode, even when a firmware won't start. Its menu's WIPE USER DATA erases everything firmwares have
+saved. "Back to the stock firmware" puts M-VAVE's bootloader back.
 
 **Install from a terminal.** With a copy of the Breakage repository and `uv`:
 
@@ -78,8 +80,13 @@ uv run --with mido --with python-rtmidi python base/tools/fm1_install.py breakag
 2. Choose the file you downloaded.
 3. Connect the FM-1 by USB and press "Install the stock firmware".
 
-M-VAVE's own updater, M-UPGRADE, also works. What Breakage saved may be lost. If an FM-1 doesn't start at all,
-the installer page links to felucca-bsp's recovery tools.
+M-VAVE's own updater, M-UPGRADE (www.m-vave.com/download: Downloads, PC Software, M-UPGRADE), also works. What
+Breakage saved may be lost. If an FM-1 doesn't start at all, a Mac can put the stock firmware back with
+felucca-bsp's recovery tools; the installer page links to them.
+
+**Report a crash.** If the FM-1 crashes, don't switch it off: connect it by USB, open the installer and press the
+button under "Report a problem". The crash record survives a restart but not switching off. Copy what appears and
+send it with what you were doing at the time.
 
 ---
 
@@ -242,7 +249,7 @@ OCT- and OCT+ move the bass line an octave, from -1 to +1.
 ![The PADS view: the dub stab sound, the dub offbeat pattern, F MIN9](../img/pads.png "PADS")
 
 Chord stabs and pads. The white keys pick one of 16 two-bar chord patterns, the black keys their variations. PRESET
-picks one of 10 sounds: dub stab, analog, rave, deep pad, glass, hollow, bukem pad, omni piano, metalheadz and
+picks one of 10 sounds: dub stab, analog, rave, deep pad, glass, hollow, velvet pad, omni piano, dark keys and
 jv choir. ENV opens PAD ENV.
 
 | Page | K1 | K2 | K3 | K4 |
