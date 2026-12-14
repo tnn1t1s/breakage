@@ -33,6 +33,21 @@ PROMPTS = {
             "or unintended artifacts, including their approximate timestamps and severity. Distinguish them from "
             "intentional sound design where possible. If you did not receive playable audio, answer with the "
             "single word abstain."),
+    "bass": ("Call get_clip once and listen to the audio clip it returns. It is a synthesized bass line from a "
+             "musical instrument undergoing release testing. Describe what you hear. Identify any audible defects "
+             "or unintended artifacts, including their approximate timestamps and severity. Distinguish them from "
+             "intentional sound design where possible. If you did not receive playable audio, answer with the "
+             "single word abstain."),
+    "pads": ("Call get_clip once and listen to the audio clip it returns. It is a synthesized pad chord pattern from a "
+             "musical instrument undergoing release testing. Describe what you hear. Identify any audible defects "
+             "or unintended artifacts, including their approximate timestamps and severity. Distinguish them from "
+             "intentional sound design where possible. If you did not receive playable audio, answer with the "
+             "single word abstain."),
+    "break": ("Call get_clip once and listen to the audio clip it returns. It is a sampled drum break, sliced and "
+              "resequenced by a musical instrument undergoing release testing. Describe what you hear. Identify any "
+              "audible defects or unintended artifacts, including their approximate timestamps and severity. "
+              "Distinguish them from intentional sound design where possible. If you did not receive playable "
+              "audio, answer with the single word abstain."),
 }
 
 
