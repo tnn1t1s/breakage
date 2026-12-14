@@ -6,8 +6,8 @@ A track is a persona's preset plus changes at bar lines. Each change is a dotted
 ("parts.bass.mute", "master.pump", "pad.cut", ...) and changes build up: a section keeps what the last one set.
 Each section goes to the unit as a whole preset a moment before its bar line (as tools/arrange.py does).
 
-    track JSON: {"title", "persona", "base": "dillinja_gen2" | path, "bpm": 174,
-                 "import": [["dillinja_gen2", "bass.reese"], ...],   # fill whole sound slots first (optional)
+    track JSON: {"title", "persona", "base": "demo_02_sub_pressure" | path, "bpm": 174,
+                 "import": [["demo_02_sub_pressure", "bass.reese"], ...],   # fill whole sound slots first (optional)
                  "set": {path: value, ...},                     # the whole track, before bar 1
                  "sections": [[bar, "name", {path: value}], ...],  # bars count from 0
                  "end": bar, "tail": 8.0}                        # where it stops; the seconds the tails ring after

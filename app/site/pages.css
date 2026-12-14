@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* The installer, guide, emulator, mirror and backup pages come from fm1-base with their own colours. Loaded after
+   their styles (and after site.css, which brings the faces, the tokens and the nav), this maps their colour names
+   onto Breakage's and puts their content on the front page's left edge. tools/site_front.py adds both links and
+   the nav bar. */
+:root, :root[data-theme], :root:not([data-theme="light"]) {
+  color-scheme: dark;
+  /* installer, backup */ --bg: #08090b; --fg: #f2f5f8; --dim: #aeb8c4; --accent: #ff6a1a; --on-accent: #08090b;
+  --bad: #ff7b6b; --focus: #ff6a1a;
+  /* emulator, mirror */ --ground: #08090b; --ink: #f2f5f8; --muted: #aeb8c4; --rule: #3a424c; --card: #15181d; --teal: #4cc3b6;
+  /* guide */ --paper: #08090b; --sheet: #15181d; --hot: #ff6a1a; --hot-t: #3a2114; --hot-ink: #ff8a45;
+  --cool: #ffba31; --cool-t: #2a2414;
+}
+body { margin: 0; padding: 0; background: #08090b; color: #f2f5f8; font: 500 18px/1.5 var(--face); }
+
+/* the base pages' own title bars: the nav bar does their job */
+body > header, header.site { display: none; }
+
+/* content: on the grid's left edge, under the wordmark */
+main { box-sizing: border-box; max-width: 1320px; margin: 0 auto; padding: 24px max(20px, env(safe-area-inset-right, 0px)) 48px max(20px, env(safe-area-inset-left, 0px)); }
+body > footer { box-sizing: border-box; max-width: 1320px; margin: 0 auto; padding: 18px 20px 32px; border-top: 1px solid #3a424c; }
+main h1, main h2, main h3 { font-family: var(--face); }
+main h1 { margin: 0 0 20px; font-size: 32px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+main h2 { font-size: 20px; letter-spacing: .12em; text-transform: uppercase; color: #aeb8c4; }
+.small, .small a { font-size: 16px; }
+a { color: inherit; }
+a:hover { color: #ff6a1a; }
+
+/* the installer: one column of reading width */
+body.install main > *, body.install footer > * { max-width: 40rem; }
+body.install .lang { float: none; display: block; margin: 0 0 12px; padding: 0; font-size: 16px; border-radius: 0; color: #aeb8c4; }
+body.install button { border-radius: 3px; font-weight: 700; letter-spacing: .04em; padding: 10px 22px; }
+body.install .backup { border-radius: 3px; }
+
+/* the guide: its text at reading width, tables and pictures may go wider */
+body.manual main > :not(table):not(figure) { max-width: 46rem; }
+body.manual main h2 { border-top-color: #3a424c; }
+body.manual th { border-bottom-color: #3a424c; }
+
+/* the emulator: the device on the left edge, small enough that the whole panel fits the first screen */
+body.emu .devicebox, body.emu .bar, body.emu .speak, body.emu .help { max-width: 960px; }
+body.emu .start button { background: #ff6a1a; color: #08090b; border-radius: 3px; }
+
+/* a page's own title says what the lit link in the nav bar already says: kept for screen readers only */
+body.install main h1, body.manual main h1, body.mirror main h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* the installer: what it explains is in the Guide's Install section (one link there, added by tools/site_front.py);
+   the page keeps what you need while installing */
+body.install p[data-t="direct"], body.install p[data-t="back"],
+body.install p.small:has(> span[data-t="brick"]), body.install p.small:has(a[href*="m-vave.com"]) { display: none; }

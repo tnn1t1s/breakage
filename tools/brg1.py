@@ -119,12 +119,12 @@ BASS_LINE_NAMES = [
 BASS_LINE_SOUND = [1, 2, 0, 0, 3, 4, 5, 0, 1, 0, 6, 0, 7, 7, 1, 4]
 BASS_SOUND_NAMES = ["808", "reese", "foghorn", "fm", "womp", "wobble", "sub", "neuro"]
 PAD_PAT_NAMES = [
-    "dub offbeat", "i - bVII", "i - iv", "dorian IV", "fourths", "bukem", "push", "on the snare",
+    "dub offbeat", "i - bVII", "i - iv", "dorian IV", "fourths", "min9 maj9", "push", "on the snare",
     "descend", "3-3-2", "two step", "sus", "dotted", "rave", "min 6/9", "space",
 ]
 PAD_SOUND_NAMES = [
     "dub stab", "analog", "rave", "deep pad", "glass", "hollow",
-    "bukem pad", "omni piano", "metalheadz", "jv choir",
+    "velvet pad", "omni piano", "dark keys", "jv choir",
 ]
 SFX_NAMES = [
     "wheel up", "dub siren", "wail", "yelp", "laser", "pew", "riser", "bomb drop",

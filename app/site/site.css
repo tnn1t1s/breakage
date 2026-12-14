@@ -33,23 +33,23 @@ h2 { margin: 0 0 12px; font-weight: 700; font-size: 20px; letter-spacing: .12em;
 /* nav: the wordmark left, the links right, one line */
 .nav { display: flex; align-items: center; justify-content: space-between; gap: 8px 24px; flex-wrap: wrap;
   padding-top: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-h1 { margin: 0; font-weight: 700; font-size: 40px; line-height: 1; letter-spacing: .02em; text-transform: uppercase;
+.nav h1, .nav .mark { margin: 0; text-decoration: none; font-weight: 700; font-size: 40px; line-height: 1; letter-spacing: .02em; text-transform: uppercase;
   background: linear-gradient(180deg, #ffffff 0%, #dfe6ee 38%, #6f7b88 52%, #e9eef4 66%, #9aa6b2 100%);
   -webkit-background-clip: text; background-clip: text; color: transparent; }
-.nav ul { display: flex; align-items: center; gap: 6px 24px; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; }
+.nav ul { display: flex; align-items: center; gap: 6px 4px; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; }
 .nav ul a { text-decoration: none; font-weight: 600; font-size: 17px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.nav ul a { padding: 5px 12px; border-radius: 3px; }   /* every link the same box, so the orange can move without shifting them */
 .nav ul a:hover { color: var(--fg); }
-.nav ul a.agent { color: var(--ink); background: var(--accent); padding: 5px 12px; border-radius: 3px; }
-.nav ul a.agent:hover { background: #ff8a45; }
+.nav ul a[aria-current="page"] { color: #08090b; background: var(--accent); }   /* the page you are on */
 
 /* one grid for the whole page: five columns, the width of the five groups of pages below. Install and play
    takes two, the reel three; their headings share a row (subgrid) so they line up. */
 .cols { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 20px; }
 .top { grid-template-rows: auto auto auto; row-gap: 0; padding-top: 24px; padding-bottom: 28px; border-bottom: 1px solid var(--line); }
 .lede { grid-column: 1 / -1; margin: 0 0 22px; max-width: 46em; font-size: 21px; line-height: 1.4; }
-#start, #demo { display: grid; grid-row: 2 / span 2; grid-template-rows: subgrid; }
-#start { grid-column: 1 / span 2; }
-#demo { grid-column: 3 / span 3; }
+.top > #start, .top > #demo { display: grid; grid-row: 2 / span 2; grid-template-rows: subgrid; }
+.top > #start { grid-column: 1 / span 2; }
+.top > #demo { grid-column: 3 / span 3; }
 .steps { list-style: none; margin: 0; padding: 0; counter-reset: s; display: flex; flex-direction: column;
   justify-content: space-between; height: 100%; }   /* first capital on the video's top edge, last baseline on its bottom */
 .steps li { counter-increment: s; display: grid; grid-template-columns: 30px 1fr; }
@@ -97,17 +97,17 @@ footer p { margin: 0 0 6px; max-width: 70em; }
 }
 @media (max-width: 1060px) {   /* below this the steps outgrow the reel: stack them */
   .top { display: flex; flex-direction: column; gap: 20px; padding-top: 16px; }
-  #start, #demo { display: block; }
+  .top > #start, .top > #demo { display: block; }
   .lede { margin: 0; }
-  #demo { order: 1; max-width: 640px; }
-  #start { order: 2; }
+  .top > #demo { order: 1; max-width: 640px; }
+  .top > #start { order: 2; }
   .steps { height: auto; }
   .steps li + li { margin-top: 20px; }
 }
 @media (max-width: 900px) {
-  h1 { font-size: 32px; }
+  .nav h1, .nav .mark { font-size: 32px; }
   .nav { padding-top: 10px; padding-bottom: 10px; }
-  .nav ul { gap: 4px 16px; }
+  .nav ul { gap: 4px 0; }
   .nav ul a { font-size: 15px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

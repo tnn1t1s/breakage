@@ -12,6 +12,7 @@ app/presets/*.json with a title and "bank": "gen2", and presets/index.json listi
     python3 tools/site_front.py /tmp/site-preview dev   # the front page alone, to look at
 """
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -45,6 +46,65 @@ def presets(out):
     print(f"presets: {len(found)} in {out}")
 
 
+# the base pages that get Breakage's look, and the nav link each one is
+PAGES = {"install": "./", "manual": "manual/", "emu": "emu/", "mirror": None, "backup": None}   # the installer is part of Install, the front page
+
+
+def nav_for(front, here):
+    """the front page's nav bar for a page one folder down: links made relative, the wordmark a link home"""
+    nav = re.search(r'<nav class="nav wrap".*?</nav>', front, re.S).group(0)
+    nav = nav.replace("<h1>Breakage</h1>", '<a class="mark" href="">Breakage</a>')   # made ../ below
+    nav = re.sub(r'href="(?!https?:|/|#)([^"]*)"', r'href="../\1"', nav)     # every relative link, one folder up
+    nav = nav.replace(' aria-current="page"', "")          # the front page's own mark, then this page's
+    if here:
+        nav = nav.replace(f'href="../{here}"', f'href="../{here}" aria-current="page"')
+    return nav
+
+
+def bust(out):
+    """Give the emulator's app.js an address that changes with its contents: browsers keep a module they have
+    once loaded under the same address, so a changed app.js would otherwise not be seen."""
+    import hashlib
+    emu = Path(out) / "emu"
+    js, page = emu / "app.js", emu / "index.html"
+    if not js.exists():
+        return
+    h = hashlib.sha256(js.read_bytes()).hexdigest()[:10]
+    html = page.read_text(encoding="utf-8")
+    new, n = re.subn(r'import\("\./app\.js(\?h=[0-9a-f]+)?"\)', f'import("./app.js?h={h}")', html)
+    if n != 1:
+        raise SystemExit(f"{page}: expected one import of ./app.js, found {n}")
+    page.write_text(new, encoding="utf-8")
+
+
+def theme(out, front):
+    """fm1-base's installer, guide, emulator, mirror and backup pages in Breakage's look: site.css and pages.css
+    after their own styles, the nav bar first in the body, a class on the body for pages.css"""
+    shutil.copy(SITE / "pages.css", out / "pages.css")
+    done = []
+    for name, link in PAGES.items():
+        f = out / name / "index.html"
+        if not f.exists():
+            continue
+        html = f.read_text(encoding="utf-8")
+        if 'href="../pages.css"' in html:
+            continue                                # already themed (site_front.py run twice)
+        links = '<link rel="stylesheet" href="../site.css">\n<link rel="stylesheet" href="../pages.css">\n'
+        html = html.replace("</head>", links + "</head>", 1)
+        html, n = re.subn(r"<body([^>]*)>", lambda m: f'<body{m.group(1)} class="{name}">\n' + nav_for(front, link), html, count=1)
+        if n != 1 or re.search(r"<body[^>]*class=[^>]*class=", html):
+            raise SystemExit(f"{f}: no plain <body> to put the nav bar in")
+        if name == "install":                       # its explanations are in the Guide (pages.css hides them here)
+            warn = '<p data-t="warn">Do not unplug the USB cable while writing.</p>'
+            if html.count(warn) != 1:
+                raise SystemExit(f"{f}: the installer's warning line changed: put the Guide link elsewhere")
+            html = html.replace(warn, warn + '\n  <p class="small guide-link">How it works, how to go back to the stock firmware, '
+                                'and what to do if the FM-1 won\'t start: <a href="../manual/#install">Guide, Install</a>.</p>')
+        f.write_text(html, encoding="utf-8")
+        done.append(name)
+    print(f"themed: {', '.join(done) or 'none'}")
+
+
 def main(out, version):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -63,6 +123,8 @@ def main(out, version):
     (out / "fonts").mkdir(exist_ok=True)
     for f in FACES:
         shutil.copy(FONTS / f, out / "fonts" / f)
+    theme(out, html)
+    bust(out)
     print(f"front page: {out}/index.html ({version})")
 
 
