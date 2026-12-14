@@ -3,15 +3,34 @@
 // (../banks/gen2.brkb) into the emulated FM-1, and it lets visitors put their own loops on the keys: each file is cut
 // to one bar, normalised and fitted to 1 bar at 170 BPM (22,050 Hz, IMA ADPCM), as tools/breakage_bank.py does for a
 // real FM-1. Everything happens in this page; no file leaves the computer.
-// It also gives the page what the FM-1 gets over USB-MIDI and the stock page leaves out (app/web.c, app_worklet.js):
-// a bank kept across visits (the FM-1 keeps its bank in flash), presets (tools/breakage_preset.py's .json files, both
-// ways), MIDI clock and the Mac's SysEx commands from a Web MIDI input (SYNC to a DAW), and the dim lights.
-const BANK_URL = "../banks/gen2.brkb", PRESETS_URL = "../presets/index.json";
-const BANK_KEY = "breakage-emu-bank";          // (beside the page's own breakage-emu-store and -prefs)
+const BANK_URL = "../banks/gen2.brkb";
 const RATE = 22050, TARGET = 31129, MAX_SAMPLES = 31232, MAX_DATA = 42 * 4096 + 8 * 4096 + 23 * 3840;
 const HDR = 28 + 16 * 28;                      // brkb_hdr_t: 7 words, then 16 slots of { off, n, bytes, name[16] }
 
-let node = null, bank = null, demo = null, ui = null, pre = null, midi = null;
+let node = null, bank = null, demo = null, ui = null;
+
+// What a first visit finds in the store, written before the page hands the store to the firmware (this module is
+// imported before that, and its top level is awaited): the settings from a set-up patch (app/web/emu/initial.json,
+// object 2, OBJ_STATE) and the 8 PRESET slots (OBJ_SLOT0.., objects 3 to 10) from the presets made for the demo
+// bank (presets/index.json, in its order). tools/site_front.py publishes both under presets/. Only what is missing
+// is filled, so a visitor's own settings and stored slots are left alone; after Factory reset they come back.
+const STORE_KEY = "breakage-emu-store", OBJ_STATE = 2, OBJ_SLOT0 = 3, NSLOT = 8;
+const b64 = (hex) => { let s = ""; for (let i = 0; i < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16)); return btoa(s); };
+const blobOf = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).then((j) => (j && j.blob) || null).catch(() => null);
+try {
+  const store = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+  const want = [];
+  if (!store[OBJ_STATE]) want.push([OBJ_STATE, "../presets/initial.json"]);
+  const missing = [...Array(NSLOT).keys()].filter((k) => !store[OBJ_SLOT0 + k]);
+  if (missing.length) {
+    const list = await fetch("../presets/index.json").then((r) => (r.ok ? r.json() : [])).catch(() => []);
+    for (const k of missing) if (list[k]) want.push([OBJ_SLOT0 + k, "../presets/" + list[k].file]);
+  }
+  const got = await Promise.all(want.map(([, url]) => blobOf(url)));
+  let changed = false;
+  want.forEach(([obj], n) => { if (got[n]) { store[obj] = b64(got[n]); changed = true; } });
+  if (changed) localStorage.setItem(STORE_KEY, JSON.stringify(store));
+} catch { /* no storage, or nothing published: the firmware's defaults and empty slots */ }
 
 // ---------------------------------------------------------------- the bank file (app/app.c brkb_hdr_t)
 const CRC = (() => {
@@ -24,7 +43,6 @@ function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = C
 function parseBank(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.length < HDR || String.fromCharCode(...bytes.slice(0, 4)) !== "BRKB") throw new Error("not a Breakage bank");
-  if (v.getUint32(12, true) !== RATE) throw new Error(`a bank at ${v.getUint32(12, true)} Hz: Breakage banks are always ${RATE} Hz`);
   const slots = [];
   for (let k = 0; k < 16; k++) {
     const o = 28 + k * 28, off = v.getUint32(o, true), n = v.getUint32(o + 4, true), nb = v.getUint32(o + 8, true);
@@ -115,25 +133,6 @@ async function oneBar(file, ac) {
 }
 
 // ---------------------------------------------------------------- to the emulator
-function keepBank(bytes) {                      // the visitor's own bank, for next time (the FM-1 keeps it in flash)
-  try {
-    if (!bytes) { localStorage.removeItem(BANK_KEY); return; }
-    let t = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) t += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    localStorage.setItem(BANK_KEY, btoa(t));
-  } catch { /* private window, or full: this visit only */ }
-}
-function keptBank() {
-  try {
-    const t = localStorage.getItem(BANK_KEY);
-    if (!t) return null;
-    const s = atob(t), b = new Uint8Array(s.length);
-    for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
-    parseBank(b);
-    return b;
-  } catch { return null; }
-}
-
 function send(bytes, what) {
   bank = bytes;
   ui.note.textContent = `Loading ${what}…`;
@@ -152,12 +151,8 @@ function showSlots() {
 }
 
 export function message(m) {
-  if (m.kind === "dim") return dim(m.buttons, m.keys);
-  if (m.kind === "preset" || m.kind === "preset-put") return presetAnswer(m);
   if (m.kind !== "bank") return;
-  if (m.err === 10) { ui.note.textContent = "Stop the DAW first: a synced Breakage takes a bank only while stopped, as on the FM-1."; return; }
   if (m.err) { ui.note.textContent = `The emulator refused the bank (step ${m.err}). Try other files.`; return; }
-  keepBank(bank === demo ? null : bank);
   showSlots();
   ui.note.textContent = bank === demo ? "The demo breaks are on the white keys. Press PLAY." : "Your breaks are on the white keys. Press PLAY.";
   ui.back.hidden = bank === demo;
@@ -191,13 +186,14 @@ function build(ac) {
 .bk button, .bk label.pick { font: inherit; font-weight: 600; padding: .45rem .9rem; border-radius: 8px; border: 1px solid var(--ink); background: transparent; color: var(--ink); cursor: pointer; }
 .bk ol { list-style: none; padding: 0; margin: .8rem 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .2rem 1rem; }
 .bk ol b { display: inline-block; min-width: 1.6em; color: var(--accent); }
-.bk .note { font-weight: 600; }`;
+.bk .note { font-weight: 600; }
+.bk-hint { margin: .8rem 0 0; color: var(--muted); }`;
   document.head.append(css);
   const s = document.createElement("section");
   s.className = "bk";
   s.setAttribute("aria-labelledby", "bk-h");
   s.innerHTML = `<h2 id="bk-h">The breaks</h2>
-<p>The demo plays 16 breaks from 90s jungle records. Put your own loops on the keys instead: drop up to 16 here
+<p>The demo is loaded with 16 classic jungle breaks. Put your own loops on the keys instead: drop up to 16 here
 (WAV, FLAC or MP3). They go on keys 1 up, each cut to one bar and fitted to 170 BPM, as on a real FM-1.
 Your files stay on this computer.</p>
 <div class="drop" id="bk-drop">Drop loops here, or
@@ -208,6 +204,12 @@ Your files stay on this computer.</p>
 <ol id="bk-list" aria-label="The breaks on the white keys"></ol>`;
   const at = document.getElementById("speak");
   at ? at.before(s) : document.body.append(s);
+  // the panel's mouse latch (fm1-base: Shift-click or right-click holds a key or button down until clicked again) is
+  // told only to screen readers there; chains and held steps need it, so say it under the panel
+  const hint = document.createElement("p");
+  hint.className = "bk-hint";
+  hint.textContent = "Space plays and stops. Hold Shift and click keys or buttons to hold several down at once, as with fingers; let go of Shift to let go of them.";
+  s.before(hint);
   ui = { note: s.querySelector("#bk-note"), list: s.querySelector("#bk-list"), back: s.querySelector("#bk-back"),
     save: s.querySelector("#bk-save") };
   const drop = s.querySelector("#bk-drop");
@@ -215,7 +217,7 @@ Your files stay on this computer.</p>
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); addFiles(e.dataTransfer.files, ac); });
   s.querySelector("#bk-file").addEventListener("change", (e) => { addFiles(e.target.files, ac); e.target.value = ""; });
-  ui.back.addEventListener("click", () => { keepBank(null); if (demo) send(demo, "the demo breaks"); });
+  ui.back.addEventListener("click", () => demo && send(demo, "the demo breaks"));
   ui.save.addEventListener("click", () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bank], { type: "application/octet-stream" }));
@@ -225,192 +227,91 @@ Your files stay on this computer.</p>
   });
 }
 
+// Space plays and stops, as in a DAW: a press of PLAY through the panel's own P shortcut (fm1-base's emulator, which
+// keeps its key handling to itself). Taken before the page sees it, so a focused button or key doesn't get it;
+// not in a text field, and not when the panel's shortcuts are turned off.
+function spacePlays() {
+  const controls = document.getElementById("controls"), on = document.getElementById("shortcuts");
+  addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || (on && !on.checked)) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.repeat) return;
+    controls.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyP", key: "p", bubbles: true }));
+  }, true);
+  addEventListener("keyup", (e) => {
+    if (e.code !== "Space") return;
+    dispatchEvent(new KeyboardEvent("keyup", { code: "KeyP", key: "p" }));
+  }, true);
+}
+
+// Shift is the hand holding keys down: fm1-base's Shift-click keeps a key or button held until it is clicked again,
+// which leaves a chain's keys held for good (a plain tap then adds to the chain instead of picking a new pattern).
+// Letting go of Shift lets go of every one, as lifting the fingers would: the chain stays set, and the next tap picks
+// afresh. A plain press on a held one is fm1-base's own way to let it go.
+function shiftHolds() {
+  addEventListener("keyup", (e) => {
+    if (e.key !== "Shift") return;
+    // fm1-base marks a held key only on its drawing (#panel); press the control under the drawing's centre
+    const hits = [...document.querySelectorAll("#controls .hit")];
+    for (const g of document.querySelectorAll("#panel .latched")) {
+      const r = g.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const h = hits.find((el) => { const b = el.getBoundingClientRect(); return x >= b.left && x < b.right && y >= b.top && y < b.bottom; });
+      if (h) h.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1 }));
+    }
+  });
+}
+
+// A click lasts at least 60 ms. fm1-base's panel lets go of a key the moment the mouse comes up, and the firmware reads
+// the keys every 16 ms: a quick click (a trackpad tap is a few ms) can fall between two reads and never land, so a
+// tap meant to replace a chain does nothing. Its keyboard path already holds a press 50 ms; this does the same for
+// the mouse by holding back a release that comes too soon.
+function clicksLand() {
+  const device = document.getElementById("device"), down = new Map(), late = new WeakSet(), MIN = 60;
+  device.addEventListener("pointerdown", (e) => down.set(e.pointerId, performance.now()), true);
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    device.addEventListener(type, (e) => {
+      if (late.has(e)) return;
+      const wait = MIN - (performance.now() - (down.get(e.pointerId) ?? -1e9));
+      if (wait <= 0) return;
+      e.stopImmediatePropagation();
+      setTimeout(() => {
+        const again = new PointerEvent(type, { pointerId: e.pointerId, bubbles: true });
+        late.add(again);
+        e.target.dispatchEvent(again);
+      }, wait);
+    }, true);
+  }
+}
+
+// The focus ring on the panel only for Tab: a clicked knob or key keeps the focus, and Space (which now plays) or a
+// shortcut letter would otherwise draw a ring round it. Tab brings the ring back; a click puts it away again.
+function quietFocus() {
+  const css = document.createElement("style");
+  css.textContent = "body:not(.tabbing) #controls :focus-visible, body:not(.tabbing) #controls:focus-visible { outline: none; box-shadow: none; }";
+  document.head.append(css);
+  addEventListener("keydown", (e) => { if (e.key === "Tab") document.body.classList.add("tabbing"); }, true);
+  addEventListener("pointerdown", () => document.body.classList.remove("tabbing"), true);
+}
+
 export async function attach(ctx) {
   node = ctx.node;
   build(ctx.ac);
-  buildMore();
+  spacePlays();
+  shiftHolds();
+  clicksLand();
+  quietFocus();
   ui.note.textContent = "Loading the breaks…";
   // the firmware must be running before a bank can go in: the page's first frame comes after it boots
   for (let t = 0; !window.emuLast && t < 300; t++) await new Promise((r) => setTimeout(r, 100));
-  const mine = keptBank();
   try {
     const r = await fetch(BANK_URL);
     if (!r.ok) throw new Error(r.status);
     demo = new Uint8Array(await r.arrayBuffer());
+    send(demo, "the demo breaks");
   } catch (e) {
+    ui.note.textContent = "The demo breaks didn't load, so the built-in drums are playing. Drop your own loops here.";
     demo = null;
   }
-  if (mine) send(mine, "your breaks from last time");
-  else if (demo) send(demo, "the demo breaks");
-  else ui.note.textContent = "The demo breaks didn't load, so the built-in drums are playing. Drop your own loops here.";
-  loadPresetList();
-  initialPatch();
-}
-
-// the starting patch: on a first visit only, the settings in ../presets/initial.json (a "Download these settings"
-// file), so the demo opens on a sound worth hearing; after that the page keeps what the visitor made of it
-const INITIAL_URL = "../presets/initial.json", INITIAL_KEY = "breakage-initial-patch";
-async function initialPatch() {
-  try { if (localStorage.getItem(INITIAL_KEY)) return; } catch { /* no storage: every visit is a first */ }
-  try {
-    const r = await fetch(INITIAL_URL);
-    if (!r.ok) return;
-    const j = await r.json();
-    if (!j.blob) return;
-    presetPut(unhex(j.blob), "the starting patch");
-    try { localStorage.setItem(INITIAL_KEY, "1"); } catch { /* this visit only */ }
-  } catch { /* no starting patch on this site */ }
-}
-
-// ---------------------------------------------------------------- the dim lights (plat_lights' glow)
-// fm1-base's page draws the bright lights only; the FM-1 also glows the buttons that do something on the page shown,
-// and the PITCH page's playing step. The page's own controls (its top-level buttons and keys) take a "glow" class.
-let glowCss = false;
-function dim(b, k) {
-  if (!glowCss) {
-    glowCss = true;
-    const css = document.createElement("style");
-    css.textContent = `.glow:not(.lit) .btnface { fill: #6a4a3a; }
-.glow:not(.lit) .keyface.white { fill: #e8c6b0; }
-.glow:not(.lit) .keyface.black { fill: #8fc9c2; }`;
-    document.head.append(css);
-  }
-  try {
-    // eslint-disable-next-line no-undef
-    for (const x of Object.values(buttons)) x.g.classList.toggle("glow", !!(b & (1 << x.bit)));
-    // eslint-disable-next-line no-undef
-    keys.forEach((x, i) => x && x.g.classList.toggle("glow", !!(k & (1 << i))));
-  } catch { /* a page without them */ }
-}
-
-// ---------------------------------------------------------------- presets (tools/breakage_preset.py's files)
-// { "blob": hex of the BRG1 bytes, ... }: what `breakage_preset.py save` writes and `load` sends the FM-1
-const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-const unhex = (s) => Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
-let preWant = null;
-function presetPut(bytes, what) {
-  if (!bytes || bytes.length < 12 || String.fromCharCode(...bytes.slice(0, 4)) !== "BRG1") {
-    pre.note.textContent = `${what} is not a Breakage preset.`;
-    return;
-  }
-  preWant = what;
-  pre.note.textContent = `Loading ${what}…`;
-  const copy = bytes.slice().buffer;
-  node.port.postMessage({ type: "app", kind: "preset-put", bytes: copy }, [copy]);
-}
-function presetAnswer(m) {
-  if (m.none) { pre.note.textContent = "This build of the emulator has no presets yet."; return; }
-  if (m.kind === "preset-put") {
-    pre.note.textContent = m.ok ? `${preWant} is playing. Press PLAY.` : `${preWant} was refused (not whole): nothing changed.`;
-    return;
-  }
-  if (!m.bytes.length) { pre.note.textContent = "Too many changes to keep in one preset."; return; }
-  const out = { saved: new Date().toISOString().slice(0, 19), size: m.bytes.length, from: "the browser emulator", blob: hex(m.bytes) };
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" }));
-  a.download = "breakage-preset.json";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  pre.note.textContent = "Saved. tools/breakage_preset.py load puts it on a real FM-1.";
-}
-async function presetFile(f) {
-  try {
-    const j = JSON.parse(await f.text());
-    presetPut(j.blob ? unhex(j.blob) : null, j.title ? `"${j.title}"` : f.name);
-  } catch { pre.note.textContent = `${f.name} is not a Breakage preset (.json).`; }
-}
-async function loadPresetList() {
-  try {
-    const r = await fetch(PRESETS_URL);
-    if (!r.ok) return;
-    const list = await r.json();
-    for (const p of list) {
-      const o = document.createElement("option");
-      o.value = p.file;
-      o.textContent = p.persona ? `${p.title} (${p.persona})` : p.title;
-      pre.pick.append(o);
-    }
-    pre.pickRow.hidden = !list.length;
-  } catch { /* no list on this site */ }
-}
-
-// ---------------------------------------------------------------- MIDI in (Web MIDI): SYNC to a DAW
-// The FM-1 follows MIDI clock over USB when GLO's CLOCK is SYNC. Here a Web MIDI input (a DAW through a virtual
-// port, the IAC bus, or a hardware clock) goes in the same way: clock, Start, Stop, Continue, and the Mac's
-// SysEx commands (tools/breakage_ctl.py's), which answer nothing in the browser.
-function midiMsg(e) {
-  const d = e.data, s = d[0];
-  if (s === 0xF8 || s === 0xFA || s === 0xFB || s === 0xFC || s === 0xF0) {
-    const copy = d.slice().buffer;
-    node.port.postMessage({ type: "app", kind: "midi", data: copy }, [copy]);
-    if (s === 0xFA) midi.note.textContent = `Start from ${midi.name}. With GLO > CLOCK on SYNC, Breakage plays in time.`;
-  }
-}
-function midiPick() {
-  for (const i of midi.access.inputs.values()) i.onmidimessage = null;
-  const i = midi.access.inputs.get(midi.pick.value);
-  if (!i) { midi.note.textContent = "No MIDI input chosen."; return; }
-  i.onmidimessage = midiMsg;
-  midi.name = i.name;
-  midi.note.textContent = `Listening to ${i.name}. Set GLO > CLOCK to SYNC, then start the DAW.`;
-}
-function midiList() {
-  const was = midi.pick.value;
-  midi.pick.replaceChildren(...[...midi.access.inputs.values()].map((i) => {
-    const o = document.createElement("option");
-    o.value = i.id; o.textContent = i.name;
-    return o;
-  }));
-  if ([...midi.access.inputs.keys()].includes(was)) midi.pick.value = was;
-  midi.pick.hidden = !midi.pick.options.length;
-  if (!midi.pick.options.length) midi.note.textContent = "No MIDI inputs. Connect one, or open a virtual port in your DAW.";
-  else midiPick();
-}
-async function midiOn() {
-  if (!navigator.requestMIDIAccess) { midi.note.textContent = "This browser has no Web MIDI (Chrome, Edge and Firefox do)."; return; }
-  try {
-    try { midi.access = await navigator.requestMIDIAccess({ sysex: true }); }
-    catch { midi.access = await navigator.requestMIDIAccess(); }   // (clock only, without SysEx)
-  } catch { midi.note.textContent = "MIDI was not allowed."; return; }
-  midi.on.hidden = true;
-  midi.access.onstatechange = midiList;
-  midiList();
-}
-
-function buildMore() {
-  const s = document.createElement("section");
-  s.className = "bk";
-  s.setAttribute("aria-labelledby", "bkp-h");
-  s.innerHTML = `<h2 id="bkp-h">Presets</h2>
-<p>Every setting at once: the parts' keys, levels and sends, the sounds as edited, the effects, the LFO, the tempo.
-The same files <code>tools/breakage_preset.py</code> saves from and loads onto a real FM-1.</p>
-<div class="row" id="bkp-pick-row" hidden><label for="bkp-pick">Load one of ours</label>
-  <select id="bkp-pick"><option value="">Choose…</option></select></div>
-<div class="row"><label class="pick">Load a preset file (.json)<input type="file" id="bkp-file" accept=".json,application/json" hidden></label>
-  <button type="button" id="bkp-save">Download these settings (.json)</button></div>
-<p class="note" id="bkp-note" role="status"></p>
-<h2 id="bkm-h" style="margin-top:1rem">MIDI clock</h2>
-<p>On the FM-1, GLO &gt; CLOCK set to SYNC follows a DAW's MIDI clock over USB. Here it follows a MIDI input
-of this computer: a DAW through a virtual port, or a hardware clock.</p>
-<div class="row"><button type="button" id="bkm-on">Use MIDI in</button>
-  <select id="bkm-pick" aria-label="MIDI input" hidden></select></div>
-<p class="note" id="bkm-note" role="status"></p>`;
-  ui.list.closest("section").after(s);
-  pre = { note: s.querySelector("#bkp-note"), pick: s.querySelector("#bkp-pick"), pickRow: s.querySelector("#bkp-pick-row") };
-  s.querySelector("#bkp-file").addEventListener("change", (e) => { if (e.target.files[0]) presetFile(e.target.files[0]); e.target.value = ""; });
-  s.querySelector("#bkp-save").addEventListener("click", () => {
-    pre.note.textContent = "Taking the settings…";
-    node.port.postMessage({ type: "app", kind: "preset-take" });
-  });
-  pre.pick.addEventListener("change", async () => {
-    const f = pre.pick.value, name = pre.pick.selectedOptions[0].textContent;
-    if (!f) return;
-    try {
-      const j = await (await fetch(new URL(f, new URL(PRESETS_URL, location.href)))).json();
-      presetPut(unhex(j.blob || ""), `"${name}"`);
-    } catch { pre.note.textContent = `${name} didn't load.`; }
-  });
-  midi = { note: s.querySelector("#bkm-note"), pick: s.querySelector("#bkm-pick"), on: s.querySelector("#bkm-on") };
-  midi.on.addEventListener("click", midiOn);
-  midi.pick.addEventListener("change", midiPick);
 }

@@ -83,8 +83,20 @@ a { color: var(--accent-ink); }
 .err { color: var(--accent-ink); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .ring.pulse, .delta.show { animation-duration: .01s; } }
 </style>
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../pages.css">
 </head>
-<body>
+<body class="mirror">
+<nav class="nav wrap" aria-label="Site">
+  <a class="mark" href="../">Breakage</a>
+  <ul>
+    <li><a href=".././">Install</a></li>
+    <li><a href="../emu/" data-emu>Play</a></li>
+    <li><a href="../manual/">Guide</a></li>
+    <li><a href="https://breakage-fm.tnn1t1s.workers.dev/">Radio</a></li>
+    <li><a href="../../breakage-ai/">Agent</a></li>
+  </ul>
+</nav>
 <main>
 <header>
   <h1>BREAKAGE Mirror</h1>

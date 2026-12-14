@@ -83,8 +83,20 @@ a { color: var(--accent); }
 .help ul { padding-left: 1.1rem; }
 kbd { font: 600 .85em ui-monospace, Menlo, monospace; background: var(--card); border: 1px solid var(--rule); border-radius: 4px; padding: 0 .3em; color: var(--ink); }
 </style>
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../pages.css">
 </head>
-<body>
+<body class="emu">
+<nav class="nav wrap" aria-label="Site">
+  <a class="mark" href="../">Breakage</a>
+  <ul>
+    <li><a href=".././">Install</a></li>
+    <li><a href="../emu/" aria-current="page" data-emu>Play</a></li>
+    <li><a href="../manual/">Guide</a></li>
+    <li><a href="https://breakage-fm.tnn1t1s.workers.dev/">Radio</a></li>
+    <li><a href="../../breakage-ai/">Agent</a></li>
+  </ul>
+</nav>
 <header>
   <h1>BREAKAGE</h1>
 </header>
@@ -662,7 +674,7 @@ async function switchOn() {
     });
     // the app's own part of the page (APP_DIR/web/emu/app.js), if it has one: attach({ node, ac, status }), and
     // message(m) for the worklet's { type: "app" } messages
-    appPart = await import("./app.js").catch(() => null);
+    appPart = await import("./app.js?h=9744fd1cd8").catch(() => null);
     if (appPart && appPart.attach) appPart.attach({ node, ac, status: (t) => showAlert(t) });
     node.port.postMessage({ type: "load", wasm, store: loadStore(), master }, [wasm]);
     await ready;
