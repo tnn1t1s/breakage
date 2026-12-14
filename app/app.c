@@ -46,6 +46,11 @@
 #include <stddef.h>                              /* (offsetof: the knob table) */
 #include "fastmath.h"
 #include "../shared/midiclock.h"
+#ifdef APP_VERSION
+#define FW_VERSION APP_VERSION                    /* the release's full version, -RCn included (build.py --release) */
+#else
+#define FW_VERSION "DEV"
+#endif
 #include "../shared/wire.c"
 #include "../shared/ui.c"
 #if defined(__has_include)
@@ -3577,6 +3582,7 @@ static void say_state(void)                       /* the answer to 0x10 */
     }
     t[0] = 0; SCAT(mc_is_internal() ? "int " : "sync "); SCAT(mc_running() ? "run" : "stop"); SCAT("  bpm "); u_text((uint32_t)(mc_bpm() * 10.0f + 0.5f), u);
     SCAT(u); SCAT("/10  tick "); s_text(shown_tick, u); SCAT(u); SCAT("  clocks "); u_text(mc_count(0), u); SCAT(u);
+    SCAT("  fw "); SCAT(FW_VERSION);
     wire_line(t);
     wire_end();
 #undef SCAT
@@ -5194,7 +5200,7 @@ static void draw_page(void)
         cat(ctx_l, bp_eb ? "BAR 2  " : "BAR 1  "); s_text(bp_bar[bp_eb], u); cat(ctx_l, u); cat(ctx_l, " ST");
         cat(ctx_r, bp_eb ? "SEL: BAR 2" : "SEL: BAR 1");
     } else if (sc == SC_GLO) {
-        cat(ctx_l, page == PG_GLO1 ? "CLOCK AND TEMPO" : "SYSTEM");
+        cat(ctx_l, page == PG_GLO1 ? "CLOCK AND TEMPO" : "SYSTEM " FW_VERSION);
         cat(ctx_r, page == PG_GLO1 ? "ALGO: SYSTEM" : "ALGO: GLOBAL");
     } else if (sc == SC_BREAK) {
         if (page == PG_BREAKV) {
