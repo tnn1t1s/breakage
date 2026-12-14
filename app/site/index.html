@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Breakage: jungle groovebox firmware for the M-VAVE FM-1</title>
 <meta name="description" content="Breakage is free, open-source firmware that turns the M-VAVE FM-1 into a four-part jungle and drum and bass groovebox: breaks, bass, pads and SFX, in time with MIDI clock.">
-<meta name="theme-color" content="#061111">
+<meta name="theme-color" content="#050607">
 <meta property="og:title" content="Breakage">
 <meta property="og:description" content="Free jungle and drum and bass firmware for the M-VAVE FM-1: breaks, bass, pads and SFX.">
 <meta property="og:image" content="img/home.png">
@@ -14,101 +14,72 @@
 </head>
 <body>
 
-<nav class="nav" aria-label="Site">
-  <div class="wrap">
-    <a class="mark" href="./">BREAK<i>AGE</i></a>
-    <ul>
-      <li><a href="install/">Install</a></li>
-      <li><a href="emu/" data-emu>Play</a></li>
-      <li><a href="manual/">Guide</a></li>
-      <li><a href="https://breakage-fm.tnn1t1s.workers.dev/">Radio</a></li>
-      <li><a href="https://github.com/tnn1t1s/breakage">GitHub</a></li>
-      <li><a class="agent" href="https://github.com/tnn1t1s/breakage-ai">Agent</a></li>
-    </ul>
-  </div>
+<nav class="nav wrap" aria-label="Site">
+  <h1>Breakage</h1>
+  <ul>
+    <li><a href="install/">Install</a></li>
+    <li><a href="emu/" data-emu>Play</a></li>
+    <li><a href="manual/">Guide</a></li>
+    <li><a href="https://breakage-fm.tnn1t1s.workers.dev/">Radio</a></li>
+    <li><a href="https://github.com/tnn1t1s/breakage">GitHub</a></li>
+    <li><a class="agent" href="https://github.com/tnn1t1s/breakage-ai">Agent</a></li>
+  </ul>
 </nav>
 
-<header class="hero plate lilac">
-  <div class="wrap">
-   <div class="slab">
-    <h1>Break<span class="k">age</span></h1>
-    <div class="strip" aria-hidden="true"><span class="b"></span><span class="ba"></span><span class="p"></span><span class="s"></span><span class="m"></span></div>
-    <p class="lede">Free firmware for the M-VAVE FM-1. Breaks, bass, pads and SFX, each with 16 patterns, mixed and effected on the unit and locked to MIDI clock.</p>
-    <span class="badge">Version {{VERSION}}</span>
-
-    <div class="ways">
-      <a class="way primary" href="install/"><b>Install on your FM-1</b><span>From Chrome or Edge, over USB. The same page puts the official firmware back.</span></a>
-      <a class="way" href="emu/" data-emu><b>Play it in your browser</b><span>The same firmware running in a web page, without an FM-1.</span></a>
-      <a class="way" href="manual/"><b>Read the guide</b><span>How each page and control works.</span></a>
-    </div>
-    <p class="small">Free software under the MPL-2.0. <a href="https://github.com/tnn1t1s/breakage">Source on GitHub</a> · <a href="https://github.com/tnn1t1s/breakage/issues">Report a bug</a> · <a href="https://www.reddit.com/r/MVaveFM1/">Talk about it on r/MVaveFM1</a></p>
-   </div>
-  </div>
-</header>
 
 <main>
-<section id="watch" class="plate blue">
-  <div class="wrap">
-   <div class="slab">
-    <p class="label">Watch</p>
-    <h2>Breakage Demo Reel</h2>
-    <div class="player">
-      <video controls playsinline preload="metadata" poster="video/hard-noize.jpg" width="1280" height="720">
-        <source src="video/hard-noize.mp4" type="video/mp4">
-      </video>
-    </div>
-   </div>
-  </div>
-</section>
 
-<section id="screens">
-  <div class="wrap">
-    <p class="label">On the FM-1</p>
-    <h2>Screens</h2>
-    <ul class="screens">
-      <li><figure><img src="img/home.png" alt="Home screen: tempo 168, the Ramen Break's waveform, and the five parts" loading="lazy" width="240" height="240"><figcaption>Home<span>Tempo, break and part levels</span></figcaption></figure></li>
-      <li><figure><img src="img/break.png" alt="Break page with the waveform and slice markers" loading="lazy" width="240" height="240"><figcaption>Break<span>Waveform and slice markers</span></figcaption></figure></li>
-      <li><figure><img src="img/break-time.png" alt="Break time page: fit, bars, nudge and crossfade" loading="lazy" width="240" height="240"><figcaption>Break time<span>Fit, bars, nudge and crossfade</span></figcaption></figure></li>
-      <li><figure><img src="img/pitch.png" alt="Pitch page: per-step pitch lane, S950 mode" loading="lazy" width="240" height="240"><figcaption>Pitch<span>Per-step pitch, S950 mode</span></figcaption></figure></li>
-      <li><figure><img src="img/bass.png" alt="Bass filter page with the filter curve" loading="lazy" width="240" height="240"><figcaption>Bass filter<span>Filter curve</span></figcaption></figure></li>
-      <li><figure><img src="img/pads.png" alt="Pads page playing an F minor 9 dub stab" loading="lazy" width="240" height="240"><figcaption>Pads<span>Dub chord stabs</span></figcaption></figure></li>
-      <li><figure><img src="img/sfx.png" alt="SFX page playing a laser stutter" loading="lazy" width="240" height="240"><figcaption>SFX<span>Synthesised effects</span></figcaption></figure></li>
-      <li><figure><img src="img/mix.png" alt="Mixer delay sends with live meters" loading="lazy" width="240" height="240"><figcaption>Mix<span>Sends with live meters</span></figcaption></figure></li>
-      <li><figure><img src="img/reverb.png" alt="Reverb page with the decay drawn" loading="lazy" width="240" height="240"><figcaption>Reverb<span>11 modes</span></figcaption></figure></li>
-      <li><figure><img src="img/lfo.png" alt="LFO page routed to the break's filter" loading="lazy" width="240" height="240"><figcaption>LFO<span>Routed to any part</span></figcaption></figure></li>
-      <li><figure><img src="img/master.png" alt="Master page: compressor, pump, limiter" loading="lazy" width="240" height="240"><figcaption>Master<span>Compressor and limiter</span></figcaption></figure></li>
-      <li><figure><img src="img/scenes.png" alt="Preset slots page, slot 3 stored" loading="lazy" width="240" height="240"><figcaption>Scenes<span>Eight preset slots</span></figcaption></figure></li>
-    </ul>
-  </div>
-</section>
-
-<section id="start" class="plate periwinkle">
-  <div class="wrap">
-   <div class="slab">
-    <p class="label">Get started</p>
-    <h2>Install and play</h2>
-    <ol class="steps">
-      <li><h3>Install</h3><p>Plug the FM-1 into a computer and open the <a href="install/">installer</a> in Chrome or Edge. The same page puts the official firmware back whenever you want.</p></li>
-      <li><h3>Load your breaks</h3><p>Breakage plays built-in drums until you give it breaks. Load 16 of your own, or the free classic set, with the bank tool. The <a href="manual/">guide</a> shows how.</p></li>
-      <li><h3>Play</h3><p>Press PLAY. White keys pick a break, black keys pick its variation. Then bring in the bass, pads and SFX.</p></li>
+<div class="top cols wrap">
+<p class="lede">Firmware for the M-VAVE FM-1. Breaks, bass, pads and SFX, each with 16 patterns, mixed and effected on the unit and locked to MIDI clock.</p>
+<section id="start">
+  <h2>Install and play</h2>
+  <ol class="steps">
+    <li><h3>Install</h3><p>Plug the FM-1 into a computer and open the <a href="install/">installer</a> in Chrome or Edge. The same page puts the official firmware back whenever you want.</p></li>
+    <li><h3>Load your breaks</h3><p>Breakage plays built-in drums until you give it breaks. Load 16 of your own, or the free classic set, with the bank tool. The <a href="manual/">guide</a> shows how.</p></li>
+    <li><h3>Play</h3><p>Press PLAY. White keys pick a break, black keys pick its variation. Then bring in the bass, pads and SFX.</p></li>
     </ol>
-   </div>
-  </div>
 </section>
+<section id="demo">
+  <h2>Demo reel</h2>
+  <figure class="reel">
+    <div class="screen">
+    <video playsinline preload="metadata" poster="video/hard-noize.jpg" width="1280" height="720">
+      <source src="video/hard-noize.mp4" type="video/mp4">
+    </video>
+    <button class="play" type="button" aria-label="Play the demo reel"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="48"/><path d="M40 30 L72 50 L40 70 Z"/></svg></button>
+    </div>
+  </figure>
+</section>
+</div>
+
+
+
+<section id="screens" class="cols wrap">
+  <h2>Pages</h2>
+  <p class="intro">Each picture is one page of the FM-1's screen running Breakage, shown at its real size. A page covers one part or one setting, and the bottom row shows what the four knobs, K1 to K4, are set to. The buttons pick a group of pages and the ALGO knob steps through it.</p>
+  <div class="group"><h3>Breaks</h3><ul class="screens"><li><figure><img src="img/break.png" alt="Break page" loading="lazy" width="240" height="240"><figcaption>Break</figcaption></figure></li><li><figure><img src="img/break-time.png" alt="Break time page" loading="lazy" width="240" height="240"><figcaption>Break time</figcaption></figure></li><li><figure><img src="img/pitch.png" alt="Pitch page" loading="lazy" width="240" height="240"><figcaption>Pitch</figcaption></figure></li></ul></div>
+  <div class="group"><h3>Bass</h3><ul class="screens"><li><figure><img src="img/bassline.png" alt="Bass line page" loading="lazy" width="240" height="240"><figcaption>Bass line</figcaption></figure></li><li><figure><img src="img/bass.png" alt="Bass filter page" loading="lazy" width="240" height="240"><figcaption>Bass filter</figcaption></figure></li><li><figure><img src="img/bassmotion.png" alt="Bass motion page" loading="lazy" width="240" height="240"><figcaption>Bass motion</figcaption></figure></li></ul></div>
+  <div class="group"><h3>Pads</h3><ul class="screens"><li><figure><img src="img/pads.png" alt="Pads page" loading="lazy" width="240" height="240"><figcaption>Pads</figcaption></figure></li><li><figure><img src="img/padfilter.png" alt="Pad filter page" loading="lazy" width="240" height="240"><figcaption>Pad filter</figcaption></figure></li><li><figure><img src="img/padenv.png" alt="Pad env page" loading="lazy" width="240" height="240"><figcaption>Pad env</figcaption></figure></li></ul></div>
+  <div class="group"><h3>FX</h3><ul class="screens"><li><figure><img src="img/fxview.png" alt="FX page" loading="lazy" width="240" height="240"><figcaption>FX</figcaption></figure></li><li><figure><img src="img/master.png" alt="Master page" loading="lazy" width="240" height="240"><figcaption>Master</figcaption></figure></li><li><figure><img src="img/reverb.png" alt="Reverb page" loading="lazy" width="240" height="240"><figcaption>Reverb</figcaption></figure></li></ul></div>
+  <div class="group"><h3>Mix</h3><ul class="screens"><li><figure><img src="img/mixview.png" alt="Mix page" loading="lazy" width="240" height="240"><figcaption>Mix</figcaption></figure></li><li><figure><img src="img/mix.png" alt="Mix delay page" loading="lazy" width="240" height="240"><figcaption>Mix delay</figcaption></figure></li><li><figure><img src="img/mixreverb.png" alt="Mix reverb page" loading="lazy" width="240" height="240"><figcaption>Mix reverb</figcaption></figure></li></ul></div>
+</section>
+
 </main>
 
-<footer>
-  <div class="wrap">
-    <p class="links"><a href="install/">Install</a> <a href="emu/" data-emu>Play in the browser</a> <a href="manual/">Guide</a> <a href="https://github.com/tnn1t1s/breakage">Source</a> <a href="https://github.com/tnn1t1s/breakage/issues">Issues</a></p>
-    <p>Breakage is free software under the Mozilla Public License 2.0. It is built on fm1-base by Charles Vestal and felucca-bsp by Leo Kuroshita (Hügelton Instruments). Its screen face is Barlow Semi Condensed (SIL OFL).</p>
-    <p>Breakage is independent firmware, not made, endorsed or supported by M-VAVE. "M-VAVE" and "FM-1" are trademarks of their owners. Installing custom firmware is at your own risk.</p>
-  </div>
+<footer class="wrap">
+  <p>Breakage is free software under the Mozilla Public License 2.0. It is built on fm1-base by Charles Vestal and felucca-bsp by Leo Kuroshita (Hügelton Instruments). Its screen face is Barlow Semi Condensed (SIL OFL).</p>
+  <p>Breakage is independent firmware, not made, endorsed or supported by M-VAVE. "M-VAVE" and "FM-1" are trademarks of their owners. Installing custom firmware is at your own risk.</p>
 </footer>
 
 <script>
 // hide the browser-play links when no emulator build is published
 fetch("emu/app.wasm", { method: "HEAD" }).then(r => { if (!r.ok) throw 0; })
-  .catch(() => document.querySelectorAll("[data-emu]").forEach(a => (a.closest(".way") || a.closest("li") || a).hidden = true));
+  .catch(() => document.querySelectorAll("[data-emu]").forEach(a => (a.closest("li") || a).hidden = true));
+
+// the demo reel: a big play button over the poster; the video's own controls once it plays
+const reel = document.querySelector(".reel video"), play = document.querySelector(".reel .play");
+play.addEventListener("click", () => { reel.controls = true; play.hidden = true; reel.play(); });
+reel.addEventListener("play", () => { reel.controls = true; play.hidden = true; });
 </script>
 </body>
 </html>
