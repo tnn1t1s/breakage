@@ -1022,12 +1022,12 @@ static void patb_load(void)                       /* the bank in flash, if a goo
 #define PED_VER    1u
 #define PED_NK     64u                            /* the break orders the box can hold changed */
 typedef struct { uint32_t magic, version, seq, bytes, crc; } ped_hdr_t;
-/* (the tables in the pool, as ped_io: .data+.bss is nearly full, and the editors for bass, pads and SFX come next) */
+/* (the tables in the pool: .data+.bss is nearly full, and the editors for bass, pads and SFX come next; the save
+ * writes record by record, with no buffer) */
 static uint8_t ped_kord[PED_NK][16] PLAT_POOL;
 static uint8_t ped_kgl[PED_NK][16] PLAT_POOL;     /* (each edit's steps' gate and level: 0, as the pattern) */
 static uint8_t ped_kown[PED_NK] PLAT_POOL;        /* key * 12 + variation + 1 (0: free) */
 static int8_t ped_ki[16][12] PLAT_POOL;           /* break, variation: its order in ped_kord (-1: none) */
-static uint8_t ped_io[PED_MAX] PLAT_POOL;
 static uint32_t ped_seq, ped_on_b, ped_dirty, ped_saved, ped_t_edit;
 
 static const uint8_t *k_base(int32_t b, int32_t v) { return v > 0 ? pt_korder((uint32_t)b, (uint32_t)(v - 1)) : 0; }
@@ -1082,41 +1082,50 @@ static int32_t ped_kslot(int32_t b, int32_t v)    /* break b's variation v, to c
 static uint8_t *ped_kedit(int32_t b, int32_t v) { int32_t i = ped_kslot(b, v); return i < 0 ? 0 : ped_kord[i]; }
 static uint8_t *ped_gledit(int32_t b, int32_t v) { int32_t i = ped_kslot(b, v); return i < 0 ? 0 : ped_kgl[i]; }
 static void ped_changed(void) { ped_ver++, ped_dirty = 1, ped_t_edit = plat_ms(); }
-static uint32_t ped_take(void)                    /* the edits into ped_io: its length (those like the pattern under
-                                                   * them dropped first) */
+static void ped_drop_same(void)                    /* the edits back to the pattern under them: dropped */
 {
-    uint32_t i, n = (uint32_t)sizeof(ped_hdr_t);
+    uint32_t i;
     for (i = 0; i < PED_NK; i++)
         if (ped_kown[i]) {
             int32_t b = (ped_kown[i] - 1) / 12, v = (ped_kown[i] - 1) % 12;
             const uint8_t *o = k_base(b, v);
-            uint32_t k, same = 1, gl = 0;
+            uint32_t k, same = 1;
             for (k = 0; k < 16u; k++)
-                same &= ped_kord[i][k] == (o ? o[k] : k), gl |= ped_kgl[i][k];
-            same &= !gl;
-            if (same) {
+                same &= ped_kord[i][k] == (o ? o[k] : k) && !ped_kgl[i][k];
+            if (same)
                 ped_ki[b][v] = -1, ped_kown[i] = 0;
-                continue;
-            }
-            ped_io[n] = PK_KORD, ped_io[n + 1] = (uint8_t)b, ped_io[n + 2] = (uint8_t)v, ped_io[n + 3] = 16u;
-            memcpy(ped_io + n + 4, ped_kord[i], 16);
-            n += 20u;
-            if (gl) {
-                ped_io[n] = PK_KGL, ped_io[n + 1] = (uint8_t)b, ped_io[n + 2] = (uint8_t)v, ped_io[n + 3] = 16u;
-                memcpy(ped_io + n + 4, ped_kgl[i], 16);
-                n += 20u;
-            }
         }
-    return n;
 }
-static int ped_save(void)                         /* into the older sector, its header last; 0 = done */
+static int ped_rec(uint32_t sec, uint32_t *off, uint32_t *crc, uint32_t kind, uint32_t own, const uint8_t *p16)
+{                                                 /* one record written at *off (no buffer: straight to the flash) */
+    uint8_t r[20];
+    if (*off + sizeof r > PED_MAX)
+        return -1;
+    r[0] = (uint8_t)kind, r[1] = (uint8_t)((own - 1u) / 12u), r[2] = (uint8_t)((own - 1u) % 12u), r[3] = 16u;
+    memcpy(r + 4, p16, 16);
+    *crc = brkb_crc_step(*crc, r, sizeof r);
+    if (plat_data_write(sec + *off, r, sizeof r) != 0)
+        return -1;
+    *off += sizeof r;
+    return 0;
+}
+static int ped_save(void)                         /* into the older sector, record by record, its header last; 0 = done */
 {
     ped_hdr_t h;
-    uint32_t n = ped_take(), sec = ped_on_b ? PED_SEC_A : PED_SEC_B;
-    h.magic = PED_MAGIC, h.version = PED_VER, h.seq = ped_seq + 1u, h.bytes = n - (uint32_t)sizeof h;
-    h.crc = ~brkb_crc_step(0xFFFFFFFFu, ped_io + sizeof h, h.bytes);
-    if (plat_data_erase(sec) != 0 || (h.bytes && plat_data_write(sec + sizeof h, ped_io + sizeof h, h.bytes) != 0)
-        || plat_data_write(sec, &h, (uint32_t)sizeof h) != 0)
+    uint32_t i, k, gl, off = (uint32_t)sizeof h, crc = 0xFFFFFFFFu, sec = ped_on_b ? PED_SEC_A : PED_SEC_B;
+    ped_drop_same();
+    if (plat_data_erase(sec) != 0)
+        return -1;
+    for (i = 0; i < PED_NK; i++)
+        if (ped_kown[i]) {
+            for (k = 0, gl = 0; k < 16u; k++)
+                gl |= ped_kgl[i][k];
+            if (ped_rec(sec, &off, &crc, PK_KORD, ped_kown[i], ped_kord[i]) != 0
+                || (gl && ped_rec(sec, &off, &crc, PK_KGL, ped_kown[i], ped_kgl[i]) != 0))
+                return -1;
+        }
+    h.magic = PED_MAGIC, h.version = PED_VER, h.seq = ped_seq + 1u, h.bytes = off - (uint32_t)sizeof h, h.crc = ~crc;
+    if (plat_data_write(sec, &h, (uint32_t)sizeof h) != 0)
         return -1;
     ped_seq = h.seq, ped_on_b = sec == PED_SEC_B;
     ped_saved++;
