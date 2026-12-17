@@ -1022,10 +1022,11 @@ static void patb_load(void)                       /* the bank in flash, if a goo
 #define PED_VER    1u
 #define PED_NK     64u                            /* the break orders the box can hold changed */
 typedef struct { uint32_t magic, version, seq, bytes, crc; } ped_hdr_t;
-static uint8_t ped_kord[PED_NK][16];
-static uint8_t ped_kgl[PED_NK][16];               /* (each edit's steps' gate and level: 0, as the pattern) */
-static uint8_t ped_kown[PED_NK];                  /* key * 12 + variation + 1 (0: free) */
-static int8_t ped_ki[16][12];                     /* break, variation: its order in ped_kord (-1: none) */
+/* (the tables in the pool, as ped_io: .data+.bss is nearly full, and the editors for bass, pads and SFX come next) */
+static uint8_t ped_kord[PED_NK][16] PLAT_POOL;
+static uint8_t ped_kgl[PED_NK][16] PLAT_POOL;     /* (each edit's steps' gate and level: 0, as the pattern) */
+static uint8_t ped_kown[PED_NK] PLAT_POOL;        /* key * 12 + variation + 1 (0: free) */
+static int8_t ped_ki[16][12] PLAT_POOL;           /* break, variation: its order in ped_kord (-1: none) */
 static uint8_t ped_io[PED_MAX] PLAT_POOL;
 static uint32_t ped_seq, ped_on_b, ped_dirty, ped_saved, ped_t_edit;
 
