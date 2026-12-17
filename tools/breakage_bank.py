@@ -56,7 +56,7 @@ BRKB_FAIL_ADDR = 0xCF000000
 BRKB_RATE = 22050
 BRKB_TARGET_SAMPLES = 31129   # 1 bar @ 170.0 BPM, 22,050 Hz (<= BK_MAX 31,232)
 BRKB_MAX_SAMPLES = 31232
-BRKB_MAX_DATA = 42 * 4096 + 8 * 4096 + 23 * 3840   # 293,120 bytes
+BRKB_MAX_DATA = 42 * 4096 + 8 * 4096 + 21 * 3840   # 285,440 bytes (the last two sectors: the step edits)
 
 # 16 classic breaks from rhythm-lab.com/breakbeats/ (free individual WAV downloads; slot 13 = Skull Snaps)
 RHYTHMLAB_CATALOG = [

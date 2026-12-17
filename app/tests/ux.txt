@@ -3,7 +3,7 @@
 # (green) while running; OCT- / OCT+ the octave of the part on screen (both: none), lit by its sign; ENV the part's
 # envelope page; GLO the global pages (CLOCK, TEMPO, LOAD; FACTORY, CPU, XRUNS, CONFIRM); HOME held: the controls
 wait 300
-expect leddim 1529
+expect leddim 2041
 expect ledlit 0
 shot u0_main.png
 tap PLAY
@@ -141,4 +141,4 @@ shot u6_factory_done.png
 tap GLO
 wait 1500
 expect page 0
-expect leddim 1529
+expect leddim 2041

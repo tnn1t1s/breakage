@@ -4,7 +4,7 @@
 // to one bar, normalised and fitted to 1 bar at 170 BPM (22,050 Hz, IMA ADPCM), as tools/breakage_bank.py does for a
 // real FM-1. Everything happens in this page; no file leaves the computer.
 const BANK_URL = "../banks/gen2.brkb";
-const RATE = 22050, TARGET = 31129, MAX_SAMPLES = 31232, MAX_DATA = 42 * 4096 + 8 * 4096 + 23 * 3840;
+const RATE = 22050, TARGET = 31129, MAX_SAMPLES = 31232, MAX_DATA = 42 * 4096 + 8 * 4096 + 21 * 3840;   // (app.c BRKB_MAX_DATA: the last two sectors hold the step edits)
 const HDR = 28 + 16 * 28;                      // brkb_hdr_t: 7 words, then 16 slots of { off, n, bytes, name[16] }
 
 let node = null, bank = null, demo = null, ui = null;
