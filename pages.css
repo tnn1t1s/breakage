@@ -52,4 +52,5 @@ body.install p.small:has(> span[data-t="brick"]), body.install p.small:has(a[hre
 /* the installer, in a browser without Web MIDI (tools/site_front.py): first thing on the page, in the page's language */
 body.install .nomidi { border: 2px solid var(--accent); padding: 14px 18px; margin: 0 0 20px; max-width: 40rem; }
 body.install .nomidi p { margin: 0; font-size: 19px; line-height: 1.45; color: var(--fg); }
-html[lang="ja"] body.install .nomidi p[lang="en"], html:not([lang="ja"]) body.install .nomidi p[lang="ja"] { display: none; }
+html[lang="ja"] body.install :is(.nomidi, .report-where) p[lang="en"],
+html:not([lang="ja"]) body.install :is(.nomidi, .report-where) p[lang="ja"] { display: none; }
