@@ -73,6 +73,14 @@ NOMIDI = """<div class="nomidi" id="nomidi" role="alert" hidden>
   </div>
   <script>if (!navigator.requestMIDIAccess) document.getElementById("nomidi").hidden = false;</script>"""
 
+ISSUES = "https://github.com/tnn1t1s/breakage/issues/new"
+REPORT_WHERE = f"""<div class="report-where">
+    <p lang="en">Send it, or any other problem (an install that won't finish, a bug, a question), as an issue:
+    <a href="{ISSUES}">report a problem on GitHub</a>.</p>
+    <p lang="ja">クラッシュレポートやその他の問題（インストールが終わらない、バグ、質問）は
+    <a href="{ISSUES}">GitHub の issue</a> で送ってください。</p>
+  </div>"""
+
 
 def bust(out):
     """Give the emulator's app.js an address that changes with its contents: browsers keep a module they have
@@ -117,6 +125,10 @@ def theme(out, front):
             if html.count(lang) != 1:
                 raise SystemExit(f"{f}: the installer's language button changed: put the browser notice elsewhere")
             html = html.replace(lang, NOMIDI + "\n  " + lang)
+            report = '<textarea id="report" readonly hidden rows="14"></textarea>'
+            if html.count(report) != 1:
+                raise SystemExit(f"{f}: the installer's crash report box changed: put the report link elsewhere")
+            html = html.replace(report, report + "\n  " + REPORT_WHERE)
         f.write_text(html, encoding="utf-8")
         done.append(name)
     print(f"themed: {', '.join(done) or 'none'}")
