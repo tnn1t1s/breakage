@@ -1,0 +1,97 @@
+# STEPS' K2 PITCH, K3 GATE, K4 LEVEL (#47): the step picked (or the steps held). PITCH is Break 1's pitch lane (both
+# bars); GATE (1/8 .. ALL of the step) and LEVEL (0 .. -22 dB) are kept with the pattern's step edits, saved after
+# the clock stops and read back after a restart. An edit set back to the pattern's own is dropped when saved.
+wait 300
+tap SEQ
+wait 100
+expect page 41
+expect sqgate 8
+expect sqlevel 0
+expect sqpitch 0
+tapkey w4
+wait 100
+turn K2 3
+wait 100
+expect sqpitch 3
+expect pedn 0
+turn K3 -4
+wait 100
+expect sqgate 4
+expect pedn 1
+turn K4 -3
+wait 100
+expect sqlevel 3
+expect sqmoved 0
+shot k_edit.png
+tapkey w0
+wait 100
+expect sqgate 8
+expect sqlevel 0
+expect sqpitch 0
+# held steps change together: steps 9..12 to the shortest gate
+key w8 down
+key w9 down
+key w10 down
+key w11 down
+wait 50
+turn K3 -9
+wait 50
+key w8 up
+key w9 up
+key w10 up
+key w11 up
+wait 100
+tapkey w10
+wait 50
+expect sqgate 1
+shot k_held.png
+tap PLAY
+wait 1500
+wav k_play.wav
+wait 1500
+wavstop
+tap PLAY
+wait 3500
+expect pedsaved 1
+reboot
+wait 300
+tap HOME
+wait 100
+tap SEQ
+wait 100
+tapkey w4
+wait 100
+expect sqgate 4
+expect sqlevel 3
+tapkey w10
+wait 100
+expect sqgate 1
+# all back to the pattern's own: the edit is dropped at the next save
+key w8 down
+key w9 down
+key w10 down
+key w11 down
+wait 50
+turn K3 9
+wait 50
+key w8 up
+key w9 up
+key w10 up
+key w11 up
+tapkey w4
+wait 100
+turn K3 4
+turn K4 3
+wait 100
+expect sqgate 8
+expect sqlevel 0
+tap PLAY
+wait 500
+tap PLAY
+wait 3500
+expect pedsaved 2
+expect pedn 0
+# Break 2 has no pitch lane
+tap SEQ
+wait 100
+expect page 0

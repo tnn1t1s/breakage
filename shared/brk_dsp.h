@@ -23,6 +23,8 @@ typedef struct {
 typedef struct {
     uint8_t ksl[16], kjp[16], kjn[16];
     uint8_t has_korder;
+    uint8_t has_gl;                               /* the steps' own gate and level (STEPS' K3, K4), any set */
+    float kgate[16], klev[16];                    /* each step's: how much of it plays (0..1], its gain */
 } brk_slices_t;
 
 typedef struct {
@@ -71,6 +73,7 @@ typedef struct {
 } brk_drum_sc_t;
 
 void brk_prep_slices(brk_slices_t *s, const uint8_t *korder);
+void brk_prep_steps(brk_slices_t *s, const uint8_t *gl);  /* gl: 16 x (gate cut << 4 | level cut), 0..7 each (0: none) */
 void brk_s9_set(s9_state_t *s9, float rate_hz);
 void brk_render_b1(const brk_b1_cfg_t *c, s9_state_t *s9, const int32_t *tk_buf, const float *f_buf,
                    const float *gain_buf, float *out, uint32_t km, float *phase0);
