@@ -1,8 +1,9 @@
 #!/bin/sh
-# Build Breakage (current working tree + gitignored app/*.h) on hetzner-ax41.
+# Build Breakage (current working tree + gitignored app/*.h) as a cue job on a linux/amd64 machine (tools/cue_run.py).
 #   tools/hetz_build_submit.sh [OUTDIR]   -> OUTDIR/breakage.fwsc
 set -eu
 cd "$(dirname "$0")/.."
+[ -n "${SITE:-}" ] && [ -z "${RELEASE:-}" ] && { echo "SITE=1 needs RELEASE (the site names the firmware after it)" >&2; exit 2; }
 OUT="${1:-build-out}"
 BASE_COMMIT=$(git submodule status base | awk '{sub(/^[-+ ]/, "", $1); print $1}')
 XD=$(mktemp -d)
@@ -20,17 +21,12 @@ COPYFILE_DISABLE=1 tar czf "$XD/bundle.tgz" \
   $EXCLUDES \
   app shared tools build.sh
 BUNDLE_SHA=$(shasum -a 256 "$XD/bundle.tgz" | cut -d' ' -f1)
-TS_IP=$(tailscale ip -4 2>/dev/null || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4)
-PORT=$((20000 + $$ % 10000))
-python3 -m http.server "$PORT" --bind "$TS_IP" --directory "$XD" >/dev/null 2>&1 &
-SRV_PID=$!
-trap 'kill $SRV_PID 2>/dev/null; rm -rf "$XD"' EXIT
-BUNDLE_URL="http://$TS_IP:$PORT/bundle.tgz"
+trap 'rm -rf "$XD"' EXIT
 JOB=$(mktemp)
-{ echo "BASE_COMMIT=$BASE_COMMIT"; echo "BUNDLE_URL=$BUNDLE_URL"; echo "BUNDLE_SHA=$BUNDLE_SHA"; echo "DIS_FN='${DIS_FN:-}'"; echo "RELEASE='${RELEASE:-}'"; echo "SITE='${SITE:-}'"; echo "WEB_ONLY='${WEB_ONLY:-}'"
+{ echo "BASE_COMMIT=$BASE_COMMIT"; echo 'BUNDLE_URL="$SERVE_URL/bundle.tgz"'; echo "BUNDLE_SHA=$BUNDLE_SHA"; echo "DIS_FN='${DIS_FN:-}'"; echo "RELEASE='${RELEASE:-}'"; echo "SITE='${SITE:-}'"; echo "WEB_ONLY='${WEB_ONLY:-}'"
   cat tools/hetz_build.sh; } > "$JOB"
 FETCH=out.fwsc.b64; [ -n "${WEB_ONLY:-}" ] && FETCH=emu.tgz.b64
-python3 tools/hetz_run.py "$JOB" --fetch $FETCH ${SITE:+site.tgz.b64} --out "$OUT" --cpus 4 --mem 8192 --timeout 3600 ${HETZ_ROLE:+--role "$HETZ_ROLE"}
+python3 tools/cue_run.py "$JOB" --serve "$XD" --fetch $FETCH ${SITE:+site.tgz.b64} --out "$OUT" --cpus 4 --mem 8192 --timeout 3600
 rm -f "$JOB"
 grep -E '^(== |OUT |[0-9a-f]{64} )|raqm|error|Error' "$OUT/stdout" || true
 if [ -n "${WEB_ONLY:-}" ]; then
