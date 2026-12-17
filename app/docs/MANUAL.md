@@ -86,7 +86,8 @@ felucca-bsp's recovery tools; the installer page links to them.
 
 **Report a crash.** If the FM-1 crashes, don't switch it off: connect it by USB, open the installer and press the
 button under "Report a problem". The crash record survives a restart but not switching off. Copy what appears and
-send it with what you were doing at the time.
+send it with what you were doing at the time, as [an issue on GitHub](https://github.com/tnn1t1s/breakage/issues/new).
+Any other problem goes there too: an install that won't finish, a bug, a question.
 
 ---
 
