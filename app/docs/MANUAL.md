@@ -115,7 +115,7 @@ K1 to K4 do on the page showing.
 
 | Control | What it does |
 | --- | --- |
-| White keys 1 to 16 | The patterns of the part on screen: breaks, bass lines, SFX or pads. On home, FX, LFO and GLO, they pick Break 1's breaks. On MIX, keys 1 to 5 mute the strips. On the scenes page, keys 1 to 8 load scenes. On PITCH, they pick steps. |
+| White keys 1 to 16 | The patterns of the part on screen: breaks, bass lines, SFX or pads. On home, FX, LFO and GLO, they pick Break 1's breaks. On MIX, keys 1 to 5 mute the strips. On the scenes page, keys 1 to 8 load scenes. On PITCH and STEPS, they pick steps. |
 | Black keys 1 to 11 | The variations of the part on screen. |
 | K1 to K4 | The four values at the bottom of the screen. |
 | MASTER | The volume. |
@@ -131,7 +131,8 @@ K1 to K4 do on the page showing.
 | SEL | Tap: on MIX, shows strips 1 to 4 or 2 to 5; on PITCH, shows bar 1 or bar 2; on the scenes page, loads the slot picked. |
 | PLAY | Starts and stops the internal clock, from bar 1. |
 | OCT- and OCT+ | The pitch or octave of the part on screen (see each page). Both together: back to 0. |
-| SEQ, REC | Nothing in Breakage. |
+| SEQ | Opens STEPS, the step editor, on the break on screen. Press again to go back. |
+| REC | Nothing in Breakage. |
 
 A button glows when it does something on the page showing.
 
@@ -222,6 +223,28 @@ Bar 1's steps play on one bar, bar 2's on the next, and so on. All at 0, the bre
 | OCT- and OCT+ | The step's pitch down or up 12. Both: 0. Both held for a second with no step held: the bar shown cleared. |
 
 The keys light where a step is pitched. The one picked blinks, and the one playing glows.
+
+### Steps
+
+![The STEPS page: Amen Brother, step 10 playing slice 8](../img/steps.png "STEPS")
+
+Changes the order of a break's slices, so the drums move. Press SEQ on home, Break 1 or Break 2: STEPS opens on the
+break playing there and the variation it plays (or the original). Each of the 16 steps plays one of the break's 16
+slices. It opens on the pattern as it plays, and what you change it to is what it becomes.
+
+| Control | What it does |
+| --- | --- |
+| White keys | Pick a step. Hold several to change them together. |
+| Black keys | Pick the variation to change, as anywhere. Each variation and the original keep their own changes. |
+| K1 SLICE | The slice the step plays, 1 to 16. |
+| SEQ | Back to the page you came from. |
+
+The change plays at once, on every page and in every scene, wherever that break and variation play. Breakage keeps
+it in the flash a few seconds after the clock stops, so it is still there after switching off. The keys light
+where a step plays another slice. The one picked blinks, and the one playing glows. On the screen, each step's slice
+is a block, and an outline marks where its own slice was.
+
+Bass, SFX and pads get the same editor next. Until then, SEQ there says so.
 
 ### Bass
 

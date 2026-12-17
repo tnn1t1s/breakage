@@ -77,6 +77,9 @@ static const char *pt_bass_name(uint32_t l);
 static const char *pt_bass_vname(uint32_t l, uint32_t v);    /* variant v + 1's name (v 0..10) */
 static const uint8_t *pt_korder(uint32_t b, uint32_t v);     /* break b's variation v + 1: the slice each 16th plays */
 static const char *pt_kvar_name(uint32_t b, uint32_t v);
+static const uint8_t *k_order(int32_t b, int32_t v);   /* break b's variation v (0: the original) as it plays, the box's
+                                                   * step edits first: the slice each 16th plays (0: 0..15) */
+static volatile uint32_t ped_ver;                 /* (a step edit made: the render takes the order again) */
 static const stab_ev_t *pt_stab(uint32_t l);                 /* the pads' pattern l */
 static uint32_t pt_stab_n(uint32_t l);
 static const char *pt_stab_name(uint32_t l);
@@ -193,7 +196,8 @@ static volatile uint8_t stage_turn;               /* tie-break priority when bot
  *   Header:  0x97000 (4 KB, written LAST as atomic commit)
  *   Data A:  0x98000..0xC2000 (42 * 4096 = 172,032 B, PLAT_DATA)
  *   Data B:  0xD4000..0xDC000 ( 8 * 4096 =  32,768 B, PLAT_DATA)
- *   Data C:  0xE5000..0xFC000 (23 * 3840 =  88,320 B, PLAT_XDATA1: last 256 B/sector kept 0xFF for bootloader) */
+ *   Data C:  0xE5000..0xFA000 (21 * 3840 =  80,640 B, PLAT_XDATA1: last 256 B/sector kept 0xFF for bootloader;
+ *            0xFA000..0xFC000 the step edits', PED_*) */
 #define BRKB_MAGIC     0x424B5242u                /* "BRKB" */
 #define BRKB_VER       1u
 #define BRKB_CMD       0x48u                      /* APP_USB_CMD: upload .brkb break bank */
@@ -202,8 +206,8 @@ static volatile uint8_t stage_turn;               /* tie-break priority when bot
 #define BRKB_HDR_SEC   0x97000u
 #define BRKB_REG_A_SZ  (42u * 4096u)
 #define BRKB_REG_B_SZ  (8u * 4096u)
-#define BRKB_REG_C_SZ  (23u * 3840u)
-#define BRKB_MAX_DATA  (BRKB_REG_A_SZ + BRKB_REG_B_SZ + BRKB_REG_C_SZ)   /* 293,120 B */
+#define BRKB_REG_C_SZ  (21u * 3840u)              /* (its last two sectors, 0xFA000 and 0xFB000: the step edits') */
+#define BRKB_MAX_DATA  (BRKB_REG_A_SZ + BRKB_REG_B_SZ + BRKB_REG_C_SZ)   /* 285,440 B */
 #define BRKB_SYNTH_LEN 31129u                     /* 1 bar @ 170 BPM, 22,050 Hz */
 #define BRKB_RATE      22050u                     /* the format's only rate (BK_RATE): the tools convert every loop
                                                    * to it, and a bank at any other rate is refused, never played */
@@ -824,9 +828,9 @@ static void sfx_follow_snap(int32_t l, int32_t v, int32_t pitch)   /* the patter
     sfx_for_pat = (int8_t)l, sfx_for_var = (int8_t)v;
 }
 /* where in the break slice k of the loop plays from, and whether it joins its neighbours (no fade there) */
-static uint32_t kslice(uint32_t k) { return BRK->var.now > 0 && BRK->pat.now >= 0 ? pt_korder(BRK->pat.now, BRK->var.now - 1)[k & 15u] : k & 15u; }
+static uint32_t kslice(uint32_t k) { const uint8_t *o = k_order(BRK->pat.now, BRK->var.now); return o ? o[k & 15u] : k & 15u; }
 static int kjoins_prev(uint32_t k) { return k == 0u ? kslice(0) == 0u && kslice(15) == 15u : kslice(k) == kslice(k - 1u) + 1u; }
-static uint32_t kslice2(uint32_t k) { return BRK2->var.now > 0 && BRK2->pat.now >= 0 ? pt_korder(BRK2->pat.now, BRK2->var.now - 1)[k & 15u] : k & 15u; }
+static uint32_t kslice2(uint32_t k) { const uint8_t *o = k_order(BRK2->pat.now, BRK2->var.now); return o ? o[k & 15u] : k & 15u; }
 static int kjoins2_prev(uint32_t k) { return k == 0u ? kslice2(0) == 0u && kslice2(15) == 15u : kslice2(k) == kslice2(k - 1u) + 1u; }
 
 /* ---- pattern banks (PATB): any bass line, break's variations, pad or SFX pattern, and up to 16 chords of the pads'
@@ -1001,6 +1005,151 @@ static void patb_load(void)                       /* the bank in flash, if a goo
     }
     stab_chords_extra(pt_chord, pt_nchord);
     bass_for_var = -1, stab_for_var = -1, sfx_for_var = -1;   /* the voices take the patterns again (their sounds kept) */
+}
+
+/* ---- step edits (#47): the patterns changed on the box (SEQ: the STEPS page), played over the pattern bank's and the
+ * built-in ones. Kept in the flash a moment after the clock stops, in two sectors of their own (A/B: the good one with
+ * the higher seq is read): 0xFA000 and 0xFB000, the last two of the break bank's Data C, which a bank of 16 one-bar
+ * breaks (250 KB at most) never reaches (BRKB_REG_C_SZ leaves them out). 3840 B of each (plat.h: 0xF00.. kept erased).
+ *   a ped_hdr_t, then records: kind (PK_*), key (0..15), variation (0: the original), bytes, then the payload:
+ *   PK_KORD  the 16 slices' order
+ * A record of a kind this firmware doesn't know is passed over. An edit that matches the pattern under it is dropped. */
+#define PED_SEC_A  0xFA000u
+#define PED_SEC_B  0xFB000u
+#define PED_MAX    3840u
+#define PED_MAGIC  0x54444550u                    /* "PEDT" */
+#define PED_VER    1u
+#define PED_NK     64u                            /* the break orders the box can hold changed */
+typedef struct { uint32_t magic, version, seq, bytes, crc; } ped_hdr_t;
+static uint8_t ped_kord[PED_NK][16];
+static uint8_t ped_kown[PED_NK];                  /* key * 12 + variation + 1 (0: free) */
+static int8_t ped_ki[16][12];                     /* break, variation: its order in ped_kord (-1: none) */
+static uint8_t ped_io[PED_MAX] PLAT_POOL;
+static uint32_t ped_seq, ped_on_b, ped_dirty, ped_saved, ped_t_edit;
+
+static const uint8_t *k_base(int32_t b, int32_t v) { return v > 0 ? pt_korder((uint32_t)b, (uint32_t)(v - 1)) : 0; }
+static const uint8_t *k_order(int32_t b, int32_t v)
+{
+    int8_t i;
+    if (b < 0)
+        return 0;
+    i = ped_ki[b & 15][(uint32_t)v % 12u];
+    return i >= 0 ? ped_kord[i] : k_base(b, v);
+}
+static uint32_t ped_kcount(void) { uint32_t i, n = 0; for (i = 0; i < PED_NK; i++) n += ped_kown[i] != 0; return n; }
+static void ped_clear(void)
+{
+    memset(ped_ki, 0xFF, sizeof ped_ki);
+    memset(ped_kown, 0, sizeof ped_kown);
+    ped_ver++;
+}
+static uint8_t *ped_kedit(int32_t b, int32_t v)   /* break b's variation v, to change: a copy of what plays (0: full) */
+{
+    int8_t i;
+    uint32_t j, k;
+    if (b < 0)
+        return 0;
+    b &= 15, v = (int32_t)((uint32_t)v % 12u);
+    i = ped_ki[b][v];
+    if (i >= 0)
+        return ped_kord[i];
+    for (j = 0; j < PED_NK && ped_kown[j]; j++)
+        ;
+    if (j == PED_NK)
+        return 0;
+    {
+        const uint8_t *o = k_base(b, v);
+        for (k = 0; k < 16u; k++)
+            ped_kord[j][k] = o ? o[k] : (uint8_t)k;
+    }
+    ped_kown[j] = (uint8_t)(b * 12 + v + 1);
+    ped_ki[b][v] = (int8_t)j;
+    return ped_kord[j];
+}
+static void ped_changed(void) { ped_ver++, ped_dirty = 1, ped_t_edit = plat_ms(); }
+static uint32_t ped_take(void)                    /* the edits into ped_io: its length (those like the pattern under
+                                                   * them dropped first) */
+{
+    uint32_t i, n = (uint32_t)sizeof(ped_hdr_t);
+    for (i = 0; i < PED_NK; i++)
+        if (ped_kown[i]) {
+            int32_t b = (ped_kown[i] - 1) / 12, v = (ped_kown[i] - 1) % 12;
+            const uint8_t *o = k_base(b, v);
+            uint32_t k, same = 1;
+            for (k = 0; k < 16u; k++)
+                same &= ped_kord[i][k] == (o ? o[k] : k);
+            if (same) {
+                ped_ki[b][v] = -1, ped_kown[i] = 0;
+                continue;
+            }
+            ped_io[n] = PK_KORD, ped_io[n + 1] = (uint8_t)b, ped_io[n + 2] = (uint8_t)v, ped_io[n + 3] = 16u;
+            memcpy(ped_io + n + 4, ped_kord[i], 16);
+            n += 20u;
+        }
+    return n;
+}
+static int ped_save(void)                         /* into the older sector, its header last; 0 = done */
+{
+    ped_hdr_t h;
+    uint32_t n = ped_take(), sec = ped_on_b ? PED_SEC_A : PED_SEC_B;
+    h.magic = PED_MAGIC, h.version = PED_VER, h.seq = ped_seq + 1u, h.bytes = n - (uint32_t)sizeof h;
+    h.crc = ~brkb_crc_step(0xFFFFFFFFu, ped_io + sizeof h, h.bytes);
+    if (plat_data_erase(sec) != 0 || (h.bytes && plat_data_write(sec + sizeof h, ped_io + sizeof h, h.bytes) != 0)
+        || plat_data_write(sec, &h, (uint32_t)sizeof h) != 0)
+        return -1;
+    ped_seq = h.seq, ped_on_b = sec == PED_SEC_B;
+    ped_saved++;
+    return 0;
+}
+static const ped_hdr_t *ped_good(uint32_t sec)
+{
+    const ped_hdr_t *h = (const ped_hdr_t *)(const void *)plat_data(sec);
+    if (!h || h->magic != PED_MAGIC || h->version != PED_VER || h->bytes > PED_MAX - sizeof *h
+        || ~brkb_crc_step(0xFFFFFFFFu, (const uint8_t *)(h + 1), h->bytes) != h->crc)
+        return 0;
+    return h;
+}
+static void ped_load(void)                        /* the edits kept, if any */
+{
+    const ped_hdr_t *a = ped_good(PED_SEC_A), *b = ped_good(PED_SEC_B), *h;
+    const uint8_t *d;
+    uint32_t o = 0;
+    ped_clear();
+    ped_seq = 0, ped_on_b = 1;                    /* (none: the first save goes to A) */
+    h = a && (!b || a->seq >= b->seq) ? a : b;
+    if (!h)
+        return;
+    ped_seq = h->seq, ped_on_b = h == b;
+    d = (const uint8_t *)(h + 1);
+    while (o + 4u <= h->bytes && o + 4u + d[o + 3] <= h->bytes) {
+        const uint8_t *r = d + o;
+        if (r[0] == PK_KORD && r[1] < 16u && r[2] < 12u && r[3] == 16u) {
+            uint8_t *q = ped_kedit(r[1], r[2]);
+            uint32_t k;
+            if (!q)
+                break;
+            for (k = 0; k < 16u; k++)
+                q[k] = r[4 + k] & 15u;
+        }
+        o += 4u + r[3];
+    }
+    ped_ver++;
+}
+static void ped_keep(void)                        /* the main loop: saved a moment after the clock stops (and the last
+                                                   * edit a second old) */
+{
+    static uint32_t t_stop;
+    uint32_t now = plat_ms();
+    if (mc_running()) {
+        t_stop = now;
+        return;
+    }
+    if (!ped_dirty || now - t_stop < 2000u || now - ped_t_edit < 1000u)
+        return;
+    if (ped_save() == 0)
+        ped_dirty = 0;
+    else
+        ped_t_edit = now;                         /* (tried again in a second) */
 }
 
 
@@ -1394,6 +1543,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     int32_t prev_tk = -2;
     float tc1ms_16;
     const uint8_t *ko1_prev = (const uint8_t *)(uintptr_t)1, *ko2_prev = (const uint8_t *)(uintptr_t)1;
+    uint32_t pv_prev = 0;
     brk_slices_t sl1, sl2;
     brk_duck_cfg_t dc;
     if (stab_pend) {
@@ -1612,13 +1762,14 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             }
             {   /* Break 1 & Break 2 chunk renderers compiled at -O2 in shared/brk_dsp.c */
                 int32_t b = BRK->pat.now, b2 = BRK2->pat.now;
-                const uint8_t *ko1 = (BRK->var.now > 0 && b >= 0) ? pt_korder(b, BRK->var.now - 1) : 0;
-                const uint8_t *ko2 = (BRK2->var.now > 0 && b2 >= 0) ? pt_korder(b2, BRK2->var.now - 1) : 0;
+                const uint8_t *ko1 = k_order(b, BRK->var.now), *ko2 = k_order(b2, BRK2->var.now);
+                uint32_t pv = ped_ver;
                 float ph1 = shown_phase, ph2 = shown_phase2;
                 brk_b1_cfg_t c1;
                 brk_b2_cfg_t c2;
-                if (ko1 != ko1_prev) { brk_prep_slices(&sl1, ko1); ko1_prev = ko1; }
-                if (ko2 != ko2_prev) { brk_prep_slices(&sl2, ko2); ko2_prev = ko2; }
+                if (ko1 != ko1_prev || pv != pv_prev) { brk_prep_slices(&sl1, ko1); ko1_prev = ko1; }
+                if (ko2 != ko2_prev || pv != pv_prev) { brk_prep_slices(&sl2, ko2); ko2_prev = ko2; }
+                pv_prev = pv;
                 c1.bb = &BBUF[play_b];
                 c1.ulaw = ulaw;
                 c1.bp_r = BP_R;
@@ -1927,6 +2078,7 @@ void app_init(void)
     uint32_t i;
     ulaw_init();
     patb_load();                                  /* the patterns: the bank in flash, or the built-in ones */
+    ped_load();                                   /* and the box's step edits over them */
     for (i = 0; i < BASS_SOUNDS; i++)
         snd[i] = BASS_SOUND[i];
     for (i = 0; i < BASS_LINES; i++)
@@ -2526,10 +2678,10 @@ int app_sysex(const uint8_t *p, uint32_t n)
 /* each section opens on its view (the break's waveform, the bass line's steps, the mix's meters, the effects at work:
  * the knobs then work its first page, shown in the bottom bar); ALGO steps through its pages and back to the view */
 enum { PG_MAIN, PG_BREAKV, PG_BREAK, PG_BRKP, PG_BASSV, PG_BASS1, PG_BASS2, PG_SFXV, PG_SFX1, PG_SFX2, PG_SFX3, PG_SFX4, PG_SFX5, PG_SFX6, PG_PADSV, PG_PAD1, PG_PAD2, PG_PAD3, PG_PAD4, PG_PAD5, PG_MIXV, PG_MIX1, PG_MIX2, PG_MIX3,
-       PG_FXV, PG_MASTER, PG_DUCK, PG_TONE, PG_DELAY, PG_REVERB, PG_MOD, PG_LFOV, PG_LFO, PG_ST1, PG_ST2, PG_ST3, PG_SLOTS, PG_GLO1, PG_GLO2, PG_LAYERV, PG_LAYER1, NPG };
+       PG_FXV, PG_MASTER, PG_DUCK, PG_TONE, PG_DELAY, PG_REVERB, PG_MOD, PG_LFOV, PG_LFO, PG_ST1, PG_ST2, PG_ST3, PG_SLOTS, PG_GLO1, PG_GLO2, PG_LAYERV, PG_LAYER1, PG_STEPS, NPG };
 /* the sections: their pages (the first the view), the button that opens them (EDIT's go round: next), the bottom bar's
  * hint and what goes back; and each page's title and section */
-enum { SC_MAIN, SC_BREAK, SC_BASS, SC_HITS, SC_PADS, SC_MIX, SC_FX, SC_LFO, SC_SLOTS, SC_GLO, SC_LAYER, NSEC };
+enum { SC_MAIN, SC_BREAK, SC_BASS, SC_HITS, SC_PADS, SC_MIX, SC_FX, SC_LFO, SC_SLOTS, SC_GLO, SC_LAYER, SC_STEPS, NSEC };
 typedef struct { uint8_t first, n, button, next; const char *hint, *back; } sec_t;
 static const sec_t SEC[NSEC] = {
     [SC_MAIN] = {PG_MAIN, 1, NB, SC_MAIN, "", ""},
@@ -2543,6 +2695,7 @@ static const sec_t SEC[NSEC] = {
     [SC_SLOTS] = {PG_SLOTS, 1, NB, SC_MAIN, "", ""},  /* (SAVE opens it: slot_input) */
     [SC_GLO] = {PG_GLO1, 2, B_GLO, SC_MAIN, "ALGO page", "GLO"},
     [SC_LAYER] = {PG_LAYERV, 2, B_EDIT, SC_BASS, "ALGO fx  EDIT bass", "HOME"},
+    [SC_STEPS] = {PG_STEPS, 1, NB, SC_MAIN, "", ""},  /* (SEQ opens it on the part on screen, and closes it) */
 };
 static const struct { const char *title; uint8_t sec; } PAGE[NPG] = {
     [PG_MAIN] = {"", SC_MAIN}, [PG_BREAKV] = {"BREAK 1", SC_BREAK}, [PG_BREAK] = {"BREAK 1 TIME", SC_BREAK}, [PG_BRKP] = {"PITCH", SC_BREAK},
@@ -2560,9 +2713,25 @@ static const struct { const char *title; uint8_t sec; } PAGE[NPG] = {
                                                    * "LFO 2 ") */
     [PG_ST2] = {"STAGE 2", SC_LFO}, [PG_ST3] = {"STAGE 3", SC_LFO},
     [PG_SLOTS] = {"PRESET", SC_SLOTS}, [PG_GLO1] = {"GLOBAL", SC_GLO}, [PG_GLO2] = {"SYSTEM", SC_GLO},
-    [PG_LAYERV] = {"BREAK 2", SC_LAYER}, [PG_LAYER1] = {"BREAK 2 TIME", SC_LAYER},
+    [PG_LAYERV] = {"BREAK 2", SC_LAYER}, [PG_LAYER1] = {"BREAK 2 TIME", SC_LAYER}, [PG_STEPS] = {"STEPS", SC_STEPS},
 };
 static uint8_t page;
+/* the STEPS page (#47, SEQ): the pattern playing on the part it was opened on, its 16ths on the white keys: tap one to
+ * pick it, hold several to change them together; K1 sets them. What it is changed to, it stays */
+static uint8_t sq_part, sq_from, sq_cur;
+static uint16_t sq_held;
+static uint32_t sq_slice(uint32_t k)               /* the slice step k plays */
+{
+    const uint8_t *o = k_order(part[sq_part].pat.now, part[sq_part].var.now);
+    return o ? o[k & 15u] : k & 15u;
+}
+static uint32_t sq_moved(void)                     /* the steps not playing their own slice (as the original) */
+{
+    uint32_t k, m = 0;
+    for (k = 0; k < 16u; k++)
+        m |= (uint32_t)(sq_slice(k) != k) << k;
+    return m;
+}
 static int sec_of(int p) { return PAGE[p].sec; }
 static int is_view(int p) { return p != PG_MAIN && p < PG_SLOTS && p == SEC[PAGE[p].sec].first; }   /* (the slots' and
                                                    * GLO's pages: no view) */
@@ -2583,7 +2752,8 @@ enum { KS_ADD, KS_EXP, KS_DIR, KS_TOGGLE };       /* a click adds step; multipli
 enum { F_MS, F_SMS, F_LIST, F_HZ, F_HZS, F_F1, F_MSR, F_X100, F_DB, F_PCT, F_PUMP, F_PUMPMS, F_LVL, F_EQ, F_DLYT,
        F_DLYTONE, F_DLYLO, F_TAPE, F_OCT, F_16, F_ST, F_SYNC, F_CT, F_NOTCH, F_SHAPE, F_ST1, F_TILT, F_DBF, F_RATIO, F_MS1,
        F_SDLYT, F_BPM, F_N, F_PCTN, F_HPF, F_PAN, F_SCHPF, F_SPLIT, F_SOFT };
-enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME, KC_CLOCK, KC_FACTORY, KC_CONFIRM, KC_CPU, KC_XRUNS, KC_BPSTEP, KC_BPBAR };
+enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME, KC_CLOCK, KC_FACTORY, KC_CONFIRM, KC_CPU, KC_XRUNS, KC_BPSTEP, KC_BPBAR,
+       KC_SQSLICE };
 enum { KA_NONE, KA_BASS, KA_DLYW, KA_LFOHAND, KA_PAD, KA_DLYLO, KA_SFX };   /* after a turn: the bass/SFX sound live, the delay's width, a preset left */
 typedef struct {
     const char *name;                             /* (0: the effect's own, fx_knob_name) */
@@ -2654,6 +2824,9 @@ static const knob_t KN[NPG][4] = {
                   {.name = "NUDGE", .kind = KN_I32, .fmt = F_SMS, .p = VP(&nudge_ms), .lo = -20, .hi = 20, .step = 1, .nscale = 1,
                    .nlo = -20, .nhi = 20},
                   {.name = "XFADE", .kind = KN_I32, .fmt = F_MS, .p = VP(&xf_ms), .hi = 20, .step = 1, .nscale = 1, .nhi = 20}},
+    [PG_STEPS] = {{.name = "SLICE", .kind = KN_CUSTOM, .arg = KC_SQSLICE, .fmt = F_N, .nscale = 1, .nlo = 1, .nhi = 16},
+                  {.name = "-", .fmt = F_LIST, .list = DASH_S}, {.name = "-", .fmt = F_LIST, .list = DASH_S},
+                  {.name = "-", .fmt = F_LIST, .list = DASH_S}},
     [PG_BRKP] = {{.name = "STEP", .kind = KN_CUSTOM, .arg = KC_BPSTEP, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
                  {.name = "BAR", .kind = KN_CUSTOM, .arg = KC_BPBAR, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
                  {.name = "MODE", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&bp_mode), .hi = 1,
@@ -2902,6 +3075,7 @@ static float kn_get(const knob_t *k)
         if (k->arg == KC_XRUNS) return (float)plat_xruns();
         if (k->arg == KC_BPSTEP) return (float)bp_st[bp_eb][bp_cur];
         if (k->arg == KC_BPBAR) return (float)bp_bar[bp_eb];
+        if (k->arg == KC_SQSLICE) return (float)(sq_slice(sq_held ? (uint32_t)__builtin_ctz(sq_held) : sq_cur) + 1u);
         return 0.0f;
     default: return 0.0f;
     }
@@ -2931,6 +3105,17 @@ static void kn_custom_turn(int c, int32_t d)
                 if (m >> k & 1u)
                     bp_st[bp_eb][k] = (int8_t)clamp(bp_st[bp_eb][k] + d, -12, 12);
         bp_sync();
+    } else if (c == KC_SQSLICE) {                 /* STEPS: the slice the steps held (or the one picked) play */
+        uint8_t *o = ped_kedit(part[sq_part].pat.now, part[sq_part].var.now);
+        uint32_t k, m = sq_held ? sq_held : 1u << sq_cur;
+        if (!o) {
+            pop("EDITS FULL", "64 PATTERNS", 1600u);
+            return;
+        }
+        for (k = 0; k < 16u; k++)
+            if (m >> k & 1u)
+                o[k] = (uint8_t)clamp((int32_t)o[k] + d, 0, 15);
+        ped_changed();
     } else if (c == KC_DLYTIME || c == KC_SDLYTIME) {   /* a delay's time: a division a click */
         int sl = c == KC_DLYTIME ? FX_DLY : FX_SDLY;
         int32_t dv = clamp(fx_delay_div(fx_kn[sl][0]) + (d > 0 ? 1 : -1), 0, FX_DL_N - 1);
@@ -3103,7 +3288,13 @@ static void remote_apply(void)                    /* 0x55 (app_sysex), in the ma
 static int key_part(void)                         /* whose the keys are on this page */
 {
     int s = sec_of(page);
-    return s == SC_BASS ? P_BASS : s == SC_HITS ? P_HITS : s == SC_PADS ? P_PADS : s == SC_LAYER ? P_BRK2 : P_BREAK;
+    return s == SC_STEPS ? sq_part : s == SC_BASS ? P_BASS : s == SC_HITS ? P_HITS : s == SC_PADS ? P_PADS : s == SC_LAYER ? P_BRK2 : P_BREAK;
+}
+static int sq_target(void)                        /* whose patterns SEQ would open here (-1: none) */
+{
+    int s = sec_of(page);
+    return s == SC_MAIN || s == SC_BREAK ? P_BREAK : s == SC_LAYER ? P_BRK2 : s == SC_BASS || s == SC_HITS || s == SC_PADS
+        || s == SC_STEPS ? key_part() : -1;
 }
 static int oct_part(void)                         /* whose octave OCT- / OCT+ move on this page (-1: none) */
 {
@@ -3305,14 +3496,15 @@ static void input(void)
         octdn_used = 0;
     if (sh && (keys & ~prev))
         octdn_used = 1;
-    bp_held = 0;
-    if (page == PG_BRKP)
+    bp_held = 0, sq_held = 0;
+    if (page == PG_BRKP || page == PG_STEPS)
         for (k = 0; k < 16u; k++)
-            bp_held |= (uint16_t)((keys >> WK[k] & 1u) << k);
-    if (save_held || page == PG_SLOTS || page == PG_BRKP) {   /* the white keys as the slots (SAVE held: store; the
+            (page == PG_BRKP ? &bp_held : &sq_held)[0] |= (uint16_t)((keys >> WK[k] & 1u) << k);
+    if (save_held || page == PG_SLOTS || page == PG_BRKP || page == PG_STEPS) {   /* the white keys as the slots (SAVE held: store; the
                                                    * slots' page: load) or as the PITCH page's steps */
         row_w.sole_k = -1; row_w.chorded = 0;
-        row_b.sole_k = -1; row_b.chorded = 0;
+        if (page != PG_STEPS || save_held)
+            row_b.sole_k = -1, row_b.chorded = 0;
         for (k = 0; k < 16u; k++)
             if ((keys >> WK[k] & 1u) && !(prev >> WK[k] & 1u)) {
                 if (save_held) {
@@ -3321,10 +3513,14 @@ static void input(void)
                 } else if (page == PG_SLOTS) {
                     if (k < (uint32_t)NSLOT)
                         slot_go((int)k);
-                } else
+                } else if (page == PG_STEPS)
+                    sq_cur = (uint8_t)k;
+                else
                     bp_cur = (uint8_t)k;
                 ui_dirty = 1;
             }
+        if (page == PG_STEPS && !save_held)       /* (STEPS: the black keys still pick the variation to change) */
+            row_process(&row_b, BK, 11, keys, prev, sh, sq_part, 1);
     } else if (sec_of(page) == SC_MIX) {                 /* MIX: white keys 1..5 mute strips 1..5 (MIX_ORD 1:1) */
         row_w.sole_k = -1; row_w.chorded = 0;
         row_b.sole_k = -1; row_b.chorded = 0;
@@ -3418,6 +3614,19 @@ static void input(void)
         }
         if (page == PG_BRKP)
             bp_oct(down, bt);
+        if (down & (1u << B_SEQ)) {               /* SEQ: the STEPS page on the part on screen (again: back) */
+            int kp = sq_target();
+            if (page == PG_STEPS)
+                page = sq_from;
+            else if (kp < 0)
+                ;
+            else if (kp != P_BREAK && kp != P_BRK2)
+                pop("STEPS", "BREAKS FOR NOW", 1300u);
+            else if (part[kp].pat.now < 0 || part[kp].pat.rest)
+                pop("STEPS", "PICK A BREAK", 1300u);
+            else
+                sq_part = (uint8_t)kp, sq_from = page, page = PG_STEPS;
+        }
         if (a && page == was && page != PG_MAIN) {   /* ALGO: the section's pages, round to its view */
             const sec_t *sc = &SEC[sec_of(page)];
             page = (uint8_t)(sc->first + (page - sc->first + (a > 0 ? 1 : sc->n - 1)) % sc->n);
@@ -3463,6 +3672,24 @@ static void input(void)
             k = (uint32_t)(shown_phase * 16.0f) & 15u;
             dimk = 1u << WK[k] & ~lit;
         }
+    } else if (page == PG_STEPS) {                /* STEPS: lit a step moved off its own slice; the one picked
+                                                   * blinks; the one playing glows; the black keys as anywhere */
+        int blink = (plat_ms() / 200u) & 1u;
+        uint32_t mv = sq_moved();
+        const part_t *kp = &part[sq_part];
+        for (k = 0; k < 16u; k++)
+            if (k == sq_cur ? !blink : (mv >> k & 1u))
+                lit |= 1u << WK[k];
+        for (k = 0; k < 11u; k++)
+            if (kp->var.set >> k & 1u)
+                lit |= 1u << BK[k];
+        {
+            float ph = sq_part == P_BRK2 ? shown_phase2 : shown_phase;
+            if (shown_tick >= 0 && ph >= 0.0f) {
+                k = (uint32_t)(ph * 16.0f) & 15u;
+                dimk = 1u << WK[k] & ~lit;
+            }
+        }
     } else if (sec_of(page) == SC_MIX) {          /* MIX: white keys 1..5 lit while their strip is heard (dark: muted) */
         for (k = 0; k < (uint32_t)NPART; k++)
             if (!part[MIX_ORD[k]].mute)
@@ -3480,7 +3707,8 @@ static void input(void)
         }
     }
     /* the buttons: only those that do something here glow; lit: the section's own, SAVE on the slots, PLAY (green)
-     * while running, OCT- or OCT+ by the octave's sign. ARP: direct shortcut to LAYER. SEQ, REC: dark */
+     * while running, OCT- or OCT+ by the octave's sign. ARP: direct shortcut to LAYER. SEQ where it opens STEPS (lit
+     * there). REC: dark */
     live = 1u << B_FX | 1u << B_LFO | 1u << B_EDIT | 1u << B_HOME | 1u << B_SAVE | 1u << B_GLO | 1u << B_ARP | 1u << B_PLAY;
     if (page != PG_MAIN && (page != PG_SLOTS || (slot_full >> slot_cur & 1u)))
         live |= 1u << B_SEL;
@@ -3490,6 +3718,10 @@ static void input(void)
         live |= 1u << B_ENV;
     if (page == PG_BRKP)
         live |= 1u << B_OCTDN | 1u << B_OCTUP;
+    if (page == PG_STEPS)
+        btn |= 1u << B_SEQ;
+    else if (sq_target() == P_BREAK || sq_target() == P_BRK2)
+        live |= 1u << B_SEQ;
     if (oct_part() >= 0) {
         int sg = oct_sign(oct_part());
         live |= 1u << B_OCTDN | 1u << B_OCTUP;
@@ -3706,6 +3938,7 @@ static uint16_t sec_color(int sc)
     switch (sc) {
     case SC_BREAK: return COL_BREAK;
     case SC_LAYER: return COL_LAYER;
+    case SC_STEPS: return sq_part == P_BRK2 ? COL_LAYER : COL_BREAK;
     case SC_BASS:  return COL_BASS;
     case SC_HITS:  return COL_SFX;
     case SC_PADS:  return COL_PADS;
@@ -5177,6 +5410,7 @@ static void draw_lfo_stage(void)
 }
 
 static void draw_pitch(void);
+static void draw_steps(void);
 static void draw_glo_stage(void);
 static void draw_page(void)
 {
@@ -5196,7 +5430,16 @@ static void draw_page(void)
     else if (sc == SC_LFO) upper(LE->pre >= 0 ? LFO_PRE[LE->pre].name : "custom", hdr_r);
 
     /* Z2 Context strip strings (eliminates all empty dead bands) */
-    if (page == PG_BRKP) {                        /* the PITCH page: the bar shown and its own pitch */
+    if (page == PG_STEPS) {                       /* STEPS: the break and its variation */
+        const part_t *q = &part[sq_part];
+        hdr_r[0] = 0;
+        if (q->pat.now >= 0) upper(brk_name((uint32_t)q->pat.now), hdr_r);
+        cat(ctx_l, sq_part == P_BRK2 ? "BREAK 2  " : "BREAK 1  ");
+        if (q->var.now > 0 && q->pat.now >= 0) upper(pt_kvar_name((uint32_t)q->pat.now, (uint32_t)q->var.now - 1u), u);
+        else u[0] = 0, cat(u, "ORIG");
+        cat(ctx_l, u);
+        cat(ctx_r, "SEQ: BACK");
+    } else if (page == PG_BRKP) {                        /* the PITCH page: the bar shown and its own pitch */
         cat(ctx_l, bp_eb ? "BAR 2  " : "BAR 1  "); s_text(bp_bar[bp_eb], u); cat(ctx_l, u); cat(ctx_l, " ST");
         cat(ctx_r, bp_eb ? "SEL: BAR 2" : "SEL: BAR 1");
     } else if (sc == SC_GLO) {
@@ -5324,6 +5567,7 @@ static void draw_page(void)
 
     /* Draw Z3 Stage FIRST (y = 52..195) so an active 62px Top Ribbon cleanly overlaps only Z3's top 10px breathing pad */
     if (page == PG_BRKP)     draw_pitch();
+    else if (page == PG_STEPS) draw_steps();
     else if (sc == SC_GLO)   draw_glo_stage();
     else if (sc == SC_BREAK) draw_break_stage(page == PG_BREAK);
     else if (sc == SC_LAYER) draw_layer_stage(page == PG_LAYER1);
@@ -5382,6 +5626,38 @@ static void draw_pitch(void)
         else cv_rect(x, mid - 1, 11, 3, on ? COL_BREAK : COL_TEXT_DIM);
         if (k == play)
             cv_rect(x, 124, 11, 6, COL_TEXT_HI);
+    }
+    cv_blit(0, 62);
+}
+/* the STEPS page (Z3): the step picked and its slice large; below, the 16 steps across and the 16 slices up: each
+ * step's slice a block (the picked or held in the part's colour), its own slice a dim mark (as the original: a
+ * diagonal), the one playing marked under it */
+static void draw_steps(void)
+{
+    char t[24], u[12];
+    int32_t k, h = 134, top = 32, rh = 6, play = -1, multi = sq_held && (sq_held & (sq_held - 1u));
+    uint16_t accent = sec_color(SC_STEPS);
+    float ph = sq_part == P_BRK2 ? shown_phase2 : shown_phase;
+    cv_begin(240, (uint32_t)h, COL_BG);
+    t[0] = 0;
+    if (multi) { u_text((uint32_t)__builtin_popcount(sq_held), u); cat(t, u); cat(t, " STEPS"); }
+    else { cat(t, "STEP "); u_text(sq_cur + 1u, u); cat(t, u); }
+    cv_text(8, 6, &FONT_M, t, COL_TEXT_HI);
+    t[0] = 0; cat(t, "SLICE "); u_text(sq_slice(sq_held ? (uint32_t)__builtin_ctz(sq_held) : sq_cur) + 1u, u); cat(t, u);
+    cv_text(232 - text_w(&FONT_L, t), 2, &FONT_L, t, accent);
+    if (shown_tick >= 0 && ph >= 0.0f)
+        play = (int32_t)(ph * 16.0f) & 15;
+    for (k = 0; k < 16; k += 4)                   /* the beats */
+        cv_rect(k * 15, top, k ? 1 : 2, 16 * rh, COL_GRID_BAR);
+    for (k = 0; k < 16; k++) {
+        int32_t x = k * 15 + 2, sl = (int32_t)sq_slice((uint32_t)k), on = k == sq_cur || (sq_held >> k & 1u);
+        if (sl != k) {                            /* (moved: where its own slice was, an outline) */
+            cv_rect(x, top + (15 - k) * rh, 11, 1, COL_TEXT_MID), cv_rect(x, top + (15 - k) * rh + rh - 2, 11, 1, COL_TEXT_MID);
+            cv_rect(x, top + (15 - k) * rh, 1, rh - 1, COL_TEXT_MID), cv_rect(x + 10, top + (15 - k) * rh, 1, rh - 1, COL_TEXT_MID);
+        }
+        cv_rect(x, top + (15 - sl) * rh, 11, rh - 1, on ? accent : sl == k ? COL_TEXT_DIM : COL_TEXT_HI);
+        if (k == play)
+            cv_rect(x, top + 16 * rh + 4, 11, 4, COL_TEXT_HI);
     }
     cv_blit(0, 62);
 }
@@ -5898,6 +6174,7 @@ void app_frame(void)
     uint32_t now = plat_ms();
     input();
     pre_keep();
+    ped_keep();
     slot_poll();
     if (ui_dirty || now - last >= 40u) {
         ui_dirty = 0;
@@ -5911,7 +6188,19 @@ int pad_notes_max;
 uint32_t pad_tp_max, pad_tp_sum, pad_blocks;
 int app_expect(const char *what, int *got)
 {
-    if (!strcmp(what, "break"))
+    if (!strcmp(what, "sqcur"))                   /* STEPS (#47) */
+        *got = sq_cur + 1;
+    else if (!strcmp(what, "sqslice"))
+        *got = (int)sq_slice(sq_cur) + 1;
+    else if (!strcmp(what, "sqmoved"))
+        *got = (int)__builtin_popcount(sq_moved());
+    else if (!strcmp(what, "kslice"))             /* what Break 1 plays at the step picked */
+        *got = (int)kslice(sq_cur) + 1;
+    else if (!strcmp(what, "pedn"))
+        *got = (int)ped_kcount();
+    else if (!strcmp(what, "pedsaved"))
+        *got = (int)ped_saved;
+    else if (!strcmp(what, "break"))
         *got = BRK->pat.now;
     else if (!strcmp(what, "run"))
         *got = mc_running();

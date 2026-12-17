@@ -1,0 +1,84 @@
+# STEPS (#47): SEQ opens the step editor on the break on screen (again: back). The white keys are the 16 steps (tap:
+# pick; held: K1 sets them together), K1 the slice a step plays, the black keys still the variation. An edit plays at
+# once and is kept in the flash a moment after the clock stops; it survives a restart.
+wait 300
+expect break 0
+tap SEQ
+wait 100
+expect page 41
+expect sqcur 1
+expect sqslice 1
+expect sqmoved 0
+expect pedn 0
+shot s_open.png
+tapkey w4
+wait 100
+expect sqcur 5
+turn K1 3
+wait 100
+expect sqslice 8
+expect kslice 8
+expect sqmoved 1
+expect pedn 1
+key w8 down
+key w9 down
+wait 50
+turn K1 -2
+wait 50
+key w8 up
+key w9 up
+wait 100
+tapkey w8
+wait 50
+expect sqslice 7
+tapkey w9
+wait 50
+expect sqslice 8
+expect sqmoved 3
+expect pedn 1
+shot s_edit.png
+# a variation (black key 1) is its own pattern: edited apart from the original
+tapkey b0
+wait 100
+expect breakvar 1
+tapkey w0
+turn K1 1
+wait 100
+expect pedn 2
+tapkey b0
+wait 100
+expect breakvar 0
+expect sqmoved 3
+# playing, then stopped: saved; a restart reads it back
+tap PLAY
+wait 2000
+wav s_play.wav
+wait 1500
+wavstop
+tap PLAY
+wait 3500
+expect pedsaved 1
+reboot
+wait 300
+expect pedn 2
+tap HOME
+wait 100
+tap SEQ
+wait 100
+expect page 41
+expect sqmoved 3
+tap SEQ
+wait 100
+expect page 0
+# from the bass: not yet
+tap EDIT
+tap EDIT
+tap EDIT
+wait 100
+expect page 4
+tap SEQ
+wait 100
+expect page 4
+expect pop 1
+wait 3500
+expect pedsaved 1
