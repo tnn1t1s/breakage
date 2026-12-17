@@ -228,21 +228,27 @@ The keys light where a step is pitched. The one picked blinks, and the one playi
 
 ![The STEPS page: Amen Brother, step 10 playing slice 8](../img/steps.png "STEPS")
 
-Changes the order of a break's slices, so the drums move. Press SEQ on home, Break 1 or Break 2: STEPS opens on the
-break playing there and the variation it plays (or the original). Each of the 16 steps plays one of the break's 16
-slices. It opens on the pattern as it plays, and what you change it to is what it becomes.
+Changes a break step by step: which slice each step plays, its pitch, how much of it plays, and how loud. Press SEQ
+on home, Break 1 or Break 2: STEPS opens on the break playing there and the variation it plays (or the original).
+Each of the 16 steps plays one of the break's 16 slices. It opens on the pattern as it plays, and what you change it
+to is what it becomes.
 
 | Control | What it does |
 | --- | --- |
 | White keys | Pick a step. Hold several to change them together. |
 | Black keys | Pick the variation to change, as anywhere. Each variation and the original keep their own changes. |
 | K1 SLICE | The slice the step plays, 1 to 16. |
+| K2 PITCH | The step's pitch, -12 to +12 semitones. It is Break 1's pitch lane, the same as on PITCH, set in both bars. Break 1 only. |
+| K3 GATE | How much of the step plays: 1/8, 1/4 and so on up to ALL. Short gates choke a hit. |
+| K4 LEVEL | The step's level: 0, -2, -4, -6, -9, -12, -16 or -22 dB. Ghost notes and accents. |
 | SEQ | Back to the page you came from. |
 
 The change plays at once, on every page and in every scene, wherever that break and variation play. Breakage keeps
 it in the flash a few seconds after the clock stops, so it is still there after switching off. The keys light
 where a step plays another slice. The one picked blinks, and the one playing glows. On the screen, each step's slice
-is a block, and an outline marks where its own slice was.
+is a block, and an outline marks where its own slice was. A shorter gate makes the block narrower, a lower level
+makes it thinner. Gate and level belong to the pattern and variation, like the slice order; pitch belongs to Break 1
+and is kept in scenes, like the PITCH page.
 
 Bass, SFX and pads get the same editor next. Until then, SEQ there says so.
 

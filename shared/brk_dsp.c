@@ -20,6 +20,33 @@ void brk_prep_slices(brk_slices_t *s, const uint8_t *korder)
     }
 }
 
+/* the steps' gate (cut 0..7: all, 7/8 .. 1/8 of the step) and level (cut 0..7: 0, -2 .. -22 dB) */
+void brk_prep_steps(brk_slices_t *s, const uint8_t *gl)
+{
+    static const float LEV[8] = {1.0f, 0.794f, 0.631f, 0.501f, 0.355f, 0.251f, 0.158f, 0.0794f};
+    uint32_t k;
+    s->has_gl = 0u;
+    for (k = 0; k < 16u; k++) {
+        uint32_t g = gl ? (gl[k] >> 4) & 7u : 0u, l = gl ? gl[k] & 7u : 0u;
+        s->kgate[k] = (float)(8u - g) * 0.125f;
+        s->klev[k] = LEV[l];
+        s->has_gl |= (uint8_t)(g | l);
+    }
+}
+#define STEP_FADE 0.04f                           /* a gate's close: this much of a step (about 3.5 ms at 170) */
+static inline float brk_step_gain(const brk_slices_t *s, float q)   /* a step's gate and level at q (16ths in) */
+{
+    uint32_t k = (uint32_t)q;
+    float u, gf, g;
+    if (k > 15u) k = 15u;
+    u = q - (float)k, gf = s->kgate[k], g = s->klev[k];
+    if (gf < 1.0f) {
+        if (u >= gf) return 0.0f;
+        if (u > gf - STEP_FADE) g *= (gf - u) * (1.0f / STEP_FADE);
+    }
+    return g;
+}
+
 void brk_s9_set(s9_state_t *s9, float rate_hz)
 {
     float fc = fm_clampf(0.4f * rate_hz, 200.0f, 16000.0f), k, k2, n, d = fc - s9->fc;
@@ -203,6 +230,8 @@ void brk_render_b1(const brk_b1_cfg_t *c, s9_state_t *s9, const int32_t *tk_buf,
             if (u1 >= c->tg) g_t1 = 0.0f;
             else if (u1 > 0.15f * c->tg) g_t1 = (c->tg - u1) * c->inv_tail;
         }
+        if (sl->has_gl)
+            g_t1 *= brk_step_gain(sl, q1);
         if (g_t1 > 0.0f) {
             if (!c->fit_slice && !sl->has_korder && !c->b1_any) {
                 float x = p * x_scale, g = g_t1;
@@ -362,6 +391,8 @@ void brk_render_b2(const brk_b2_cfg_t *c, const int32_t *tk_buf, const float *f_
             if (u2 >= c->tg) g2 = 0.0f;
             else if (u2 > 0.15f * c->tg) g2 = (c->tg - u2) * c->inv_tail;
         }
+        if (sl->has_gl)
+            g2 *= brk_step_gain(sl, q2);
         if (g2 > 0.0f) {
             if (!c->fit_slice && !sl->has_korder && c->pitch == 0) {
                 float x2 = p2 * x_scale;

@@ -852,7 +852,7 @@ static int kjoins2_prev(uint32_t k) { return k == 0u ? kslice2(0) == 0u && kslic
 #define PATB_DATA     (PATB_HDR_SEC + 24u)       /* (just after the header: sizeof (patb_hdr_t)) */
 #define PATB_MAX_DATA (4u * 4096u - 24u)
 #define PATB_NAME     16u
-enum { PK_BASS = 1, PK_KORD, PK_STAB, PK_SFXP, PK_CHRD };
+enum { PK_BASS = 1, PK_KORD, PK_STAB, PK_SFXP, PK_CHRD, PK_KGL };   /* (PK_KGL: the step edits' only, below) */
 typedef struct { uint32_t magic, version, nrec, data_bytes, data_crc, hdr_crc; } patb_hdr_t;
 typedef struct { uint8_t kind, index; uint16_t bytes; char name[PATB_NAME]; } patb_rec_t;
 _Static_assert(sizeof(patb_rec_t) == 20u && sizeof(patb_hdr_t) == 24u, "PATB layout (tools/breakage_patterns.py)");
@@ -1013,6 +1013,7 @@ static void patb_load(void)                       /* the bank in flash, if a goo
  * breaks (250 KB at most) never reaches (BRKB_REG_C_SZ leaves them out). 3840 B of each (plat.h: 0xF00.. kept erased).
  *   a ped_hdr_t, then records: kind (PK_*), key (0..15), variation (0: the original), bytes, then the payload:
  *   PK_KORD  the 16 slices' order
+ *   PK_KGL   the 16 steps' gate and level: gate cut << 4 | level cut, 0..7 each (0: all of the step, 0 dB)
  * A record of a kind this firmware doesn't know is passed over. An edit that matches the pattern under it is dropped. */
 #define PED_SEC_A  0xFA000u
 #define PED_SEC_B  0xFB000u
@@ -1022,6 +1023,7 @@ static void patb_load(void)                       /* the bank in flash, if a goo
 #define PED_NK     64u                            /* the break orders the box can hold changed */
 typedef struct { uint32_t magic, version, seq, bytes, crc; } ped_hdr_t;
 static uint8_t ped_kord[PED_NK][16];
+static uint8_t ped_kgl[PED_NK][16];               /* (each edit's steps' gate and level: 0, as the pattern) */
 static uint8_t ped_kown[PED_NK];                  /* key * 12 + variation + 1 (0: free) */
 static int8_t ped_ki[16][12];                     /* break, variation: its order in ped_kord (-1: none) */
 static uint8_t ped_io[PED_MAX] PLAT_POOL;
@@ -1036,6 +1038,14 @@ static const uint8_t *k_order(int32_t b, int32_t v)
     i = ped_ki[b & 15][(uint32_t)v % 12u];
     return i >= 0 ? ped_kord[i] : k_base(b, v);
 }
+static const uint8_t *k_gl(int32_t b, int32_t v)  /* break b's variation v: its steps' gate and level (0: none) */
+{
+    int8_t i;
+    if (b < 0)
+        return 0;
+    i = ped_ki[b & 15][(uint32_t)v % 12u];
+    return i >= 0 ? ped_kgl[i] : 0;
+}
 static uint32_t ped_kcount(void) { uint32_t i, n = 0; for (i = 0; i < PED_NK; i++) n += ped_kown[i] != 0; return n; }
 static void ped_clear(void)
 {
@@ -1043,29 +1053,33 @@ static void ped_clear(void)
     memset(ped_kown, 0, sizeof ped_kown);
     ped_ver++;
 }
-static uint8_t *ped_kedit(int32_t b, int32_t v)   /* break b's variation v, to change: a copy of what plays (0: full) */
+static int32_t ped_kslot(int32_t b, int32_t v)    /* break b's variation v, to change: its edit, made a copy of what
+                                                   * plays the first time (-1: full) */
 {
     int8_t i;
     uint32_t j, k;
     if (b < 0)
-        return 0;
+        return -1;
     b &= 15, v = (int32_t)((uint32_t)v % 12u);
     i = ped_ki[b][v];
     if (i >= 0)
-        return ped_kord[i];
+        return i;
     for (j = 0; j < PED_NK && ped_kown[j]; j++)
         ;
     if (j == PED_NK)
-        return 0;
+        return -1;
     {
         const uint8_t *o = k_base(b, v);
         for (k = 0; k < 16u; k++)
             ped_kord[j][k] = o ? o[k] : (uint8_t)k;
+        memset(ped_kgl[j], 0, 16);
     }
     ped_kown[j] = (uint8_t)(b * 12 + v + 1);
     ped_ki[b][v] = (int8_t)j;
-    return ped_kord[j];
+    return (int32_t)j;
 }
+static uint8_t *ped_kedit(int32_t b, int32_t v) { int32_t i = ped_kslot(b, v); return i < 0 ? 0 : ped_kord[i]; }
+static uint8_t *ped_gledit(int32_t b, int32_t v) { int32_t i = ped_kslot(b, v); return i < 0 ? 0 : ped_kgl[i]; }
 static void ped_changed(void) { ped_ver++, ped_dirty = 1, ped_t_edit = plat_ms(); }
 static uint32_t ped_take(void)                    /* the edits into ped_io: its length (those like the pattern under
                                                    * them dropped first) */
@@ -1075,9 +1089,10 @@ static uint32_t ped_take(void)                    /* the edits into ped_io: its 
         if (ped_kown[i]) {
             int32_t b = (ped_kown[i] - 1) / 12, v = (ped_kown[i] - 1) % 12;
             const uint8_t *o = k_base(b, v);
-            uint32_t k, same = 1;
+            uint32_t k, same = 1, gl = 0;
             for (k = 0; k < 16u; k++)
-                same &= ped_kord[i][k] == (o ? o[k] : k);
+                same &= ped_kord[i][k] == (o ? o[k] : k), gl |= ped_kgl[i][k];
+            same &= !gl;
             if (same) {
                 ped_ki[b][v] = -1, ped_kown[i] = 0;
                 continue;
@@ -1085,6 +1100,11 @@ static uint32_t ped_take(void)                    /* the edits into ped_io: its 
             ped_io[n] = PK_KORD, ped_io[n + 1] = (uint8_t)b, ped_io[n + 2] = (uint8_t)v, ped_io[n + 3] = 16u;
             memcpy(ped_io + n + 4, ped_kord[i], 16);
             n += 20u;
+            if (gl) {
+                ped_io[n] = PK_KGL, ped_io[n + 1] = (uint8_t)b, ped_io[n + 2] = (uint8_t)v, ped_io[n + 3] = 16u;
+                memcpy(ped_io + n + 4, ped_kgl[i], 16);
+                n += 20u;
+            }
         }
     return n;
 }
@@ -1130,6 +1150,13 @@ static void ped_load(void)                        /* the edits kept, if any */
                 break;
             for (k = 0; k < 16u; k++)
                 q[k] = r[4 + k] & 15u;
+        } else if (r[0] == PK_KGL && r[1] < 16u && r[2] < 12u && r[3] == 16u) {
+            uint8_t *q = ped_gledit(r[1], r[2]);
+            uint32_t k;
+            if (!q)
+                break;
+            for (k = 0; k < 16u; k++)
+                q[k] = r[4 + k] & 0x77u;
         }
         o += 4u + r[3];
     }
@@ -1767,8 +1794,14 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 float ph1 = shown_phase, ph2 = shown_phase2;
                 brk_b1_cfg_t c1;
                 brk_b2_cfg_t c2;
-                if (ko1 != ko1_prev || pv != pv_prev) { brk_prep_slices(&sl1, ko1); ko1_prev = ko1; }
-                if (ko2 != ko2_prev || pv != pv_prev) { brk_prep_slices(&sl2, ko2); ko2_prev = ko2; }
+                if (ko1 != ko1_prev || pv != pv_prev) {
+                    brk_prep_slices(&sl1, ko1), brk_prep_steps(&sl1, k_gl(b, BRK->var.now));
+                    ko1_prev = ko1;
+                }
+                if (ko2 != ko2_prev || pv != pv_prev) {
+                    brk_prep_slices(&sl2, ko2), brk_prep_steps(&sl2, k_gl(b2, BRK2->var.now));
+                    ko2_prev = ko2;
+                }
                 pv_prev = pv;
                 c1.bb = &BBUF[play_b];
                 c1.ulaw = ulaw;
@@ -2725,6 +2758,12 @@ static uint32_t sq_slice(uint32_t k)               /* the slice step k plays */
     const uint8_t *o = k_order(part[sq_part].pat.now, part[sq_part].var.now);
     return o ? o[k & 15u] : k & 15u;
 }
+static uint32_t sq_gl(uint32_t k)                  /* step k's gate and level cuts (gate << 4 | level; 0: as played) */
+{
+    const uint8_t *g = k_gl(part[sq_part].pat.now, part[sq_part].var.now);
+    return g ? g[k & 15u] : 0u;
+}
+static uint32_t sq_step(void) { return sq_held ? (uint32_t)__builtin_ctz(sq_held) : sq_cur; }   /* the step shown */
 static uint32_t sq_moved(void)                     /* the steps not playing their own slice (as the original) */
 {
     uint32_t k, m = 0;
@@ -2753,7 +2792,7 @@ enum { F_MS, F_SMS, F_LIST, F_HZ, F_HZS, F_F1, F_MSR, F_X100, F_DB, F_PCT, F_PUM
        F_DLYTONE, F_DLYLO, F_TAPE, F_OCT, F_16, F_ST, F_SYNC, F_CT, F_NOTCH, F_SHAPE, F_ST1, F_TILT, F_DBF, F_RATIO, F_MS1,
        F_SDLYT, F_BPM, F_N, F_PCTN, F_HPF, F_PAN, F_SCHPF, F_SPLIT, F_SOFT };
 enum { KC_TEMPO, KC_DLYTIME, KC_TAPE, KC_SDLYTIME, KC_CLOCK, KC_FACTORY, KC_CONFIRM, KC_CPU, KC_XRUNS, KC_BPSTEP, KC_BPBAR,
-       KC_SQSLICE };
+       KC_SQSLICE, KC_SQPITCH, KC_SQGATE, KC_SQLEVEL };
 enum { KA_NONE, KA_BASS, KA_DLYW, KA_LFOHAND, KA_PAD, KA_DLYLO, KA_SFX };   /* after a turn: the bass/SFX sound live, the delay's width, a preset left */
 typedef struct {
     const char *name;                             /* (0: the effect's own, fx_knob_name) */
@@ -2771,6 +2810,8 @@ static const char *const FIT_S[2] = {"VARI", "SLICE"}, *const TAIL_S[2] = {"CUT"
 static const char *const ROUTE_S[6] = {"BASS", "BRK 1", "BRK 2", "DRUMS", "PADS", "NONE"};
 static const char *const CLOCK_S[2] = {"INT", "SYNC"}, *const FACT_S[2] = {"NO", "ARMED"}, *const CONF_S[2] = {"-", "TURN"};
 static const char *const SLOTQ_S[3] = {"1 BAR", "2 BARS", "4 BARS"}, *const DASH_S[1] = {"-"};
+static const char *const SQGATE_S[8] = {"1/8", "1/4", "3/8", "1/2", "5/8", "3/4", "7/8", "ALL"};   /* (7 - its cut) */
+static const char *const SQLEVEL_S[8] = {"-22dB", "-16dB", "-12dB", "-9dB", "-6dB", "-4dB", "-2dB", "0dB"};
 static const char *const SHAPE_S[6] = {"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN", "FLAT"}, *const SPAN_S[6] = {"AS SET", "2 BARS", "4 BARS", "8 BARS", "16 BARS",
                                                                                             "32 BARS"};
 #define SNDOFF(f) ((uint16_t)offsetof(bass_sound_t, f))
@@ -2825,8 +2866,11 @@ static const knob_t KN[NPG][4] = {
                    .nlo = -20, .nhi = 20},
                   {.name = "XFADE", .kind = KN_I32, .fmt = F_MS, .p = VP(&xf_ms), .hi = 20, .step = 1, .nscale = 1, .nhi = 20}},
     [PG_STEPS] = {{.name = "SLICE", .kind = KN_CUSTOM, .arg = KC_SQSLICE, .fmt = F_N, .nscale = 1, .nlo = 1, .nhi = 16},
-                  {.name = "-", .fmt = F_LIST, .list = DASH_S}, {.name = "-", .fmt = F_LIST, .list = DASH_S},
-                  {.name = "-", .fmt = F_LIST, .list = DASH_S}},
+                  {.name = "PITCH", .kind = KN_CUSTOM, .arg = KC_SQPITCH, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
+                  {.name = "GATE", .kind = KN_CUSTOM, .arg = KC_SQGATE, .fmt = F_LIST, .list = SQGATE_S, .nscale = 1,
+                   .nhi = 7},
+                  {.name = "LEVEL", .kind = KN_CUSTOM, .arg = KC_SQLEVEL, .fmt = F_LIST, .list = SQLEVEL_S, .nscale = 1,
+                   .nhi = 7}},
     [PG_BRKP] = {{.name = "STEP", .kind = KN_CUSTOM, .arg = KC_BPSTEP, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
                  {.name = "BAR", .kind = KN_CUSTOM, .arg = KC_BPBAR, .fmt = F_ST, .nscale = 1, .nlo = -12, .nhi = 12},
                  {.name = "MODE", .kind = KN_U8, .step_kind = KS_DIR, .fmt = F_LIST, .p = VP(&bp_mode), .hi = 1,
@@ -3075,7 +3119,10 @@ static float kn_get(const knob_t *k)
         if (k->arg == KC_XRUNS) return (float)plat_xruns();
         if (k->arg == KC_BPSTEP) return (float)bp_st[bp_eb][bp_cur];
         if (k->arg == KC_BPBAR) return (float)bp_bar[bp_eb];
-        if (k->arg == KC_SQSLICE) return (float)(sq_slice(sq_held ? (uint32_t)__builtin_ctz(sq_held) : sq_cur) + 1u);
+        if (k->arg == KC_SQSLICE) return (float)(sq_slice(sq_step()) + 1u);
+        if (k->arg == KC_SQPITCH) return sq_part == P_BREAK ? (float)bp_st[bp_eb][sq_step()] : 0.0f;
+        if (k->arg == KC_SQGATE) return (float)(7u - sq_gl(sq_step()) / 16u);
+        if (k->arg == KC_SQLEVEL) return (float)(7u - sq_gl(sq_step()) % 16u);
         return 0.0f;
     default: return 0.0f;
     }
@@ -3115,6 +3162,29 @@ static void kn_custom_turn(int c, int32_t d)
         for (k = 0; k < 16u; k++)
             if (m >> k & 1u)
                 o[k] = (uint8_t)clamp((int32_t)o[k] + d, 0, 15);
+        ped_changed();
+    } else if (c == KC_SQPITCH) {                 /* STEPS: Break 1's pitch lane at the steps, in both its bars */
+        uint32_t k, m = sq_held ? sq_held : 1u << sq_cur;
+        if (sq_part != P_BREAK) {
+            pop("PITCH", "BREAK 1 ONLY", 1300u);
+            return;
+        }
+        for (k = 0; k < 16u; k++)
+            if (m >> k & 1u)
+                bp_st[0][k] = bp_st[1][k] = (int8_t)clamp(bp_st[bp_eb][k] + d, -12, 12);
+        bp_sync();
+    } else if (c == KC_SQGATE || c == KC_SQLEVEL) {   /* STEPS: the steps' gate (high nibble) or level (low): a cut */
+        uint8_t *o = ped_gledit(part[sq_part].pat.now, part[sq_part].var.now);
+        uint32_t k, m = sq_held ? sq_held : 1u << sq_cur, sh = c == KC_SQGATE ? 4u : 0u;
+        if (!o) {
+            pop("EDITS FULL", "64 PATTERNS", 1600u);
+            return;
+        }
+        for (k = 0; k < 16u; k++)
+            if (m >> k & 1u) {
+                int32_t cut = clamp((int32_t)(o[k] >> sh & 7u) - d, 0, 7);
+                o[k] = (uint8_t)((o[k] & ~(7u << sh)) | (uint32_t)cut << sh);
+            }
         ped_changed();
     } else if (c == KC_DLYTIME || c == KC_SDLYTIME) {   /* a delay's time: a division a click */
         int sl = c == KC_DLYTIME ? FX_DLY : FX_SDLY;
@@ -5643,7 +5713,7 @@ static void draw_steps(void)
     if (multi) { u_text((uint32_t)__builtin_popcount(sq_held), u); cat(t, u); cat(t, " STEPS"); }
     else { cat(t, "STEP "); u_text(sq_cur + 1u, u); cat(t, u); }
     cv_text(8, 6, &FONT_M, t, COL_TEXT_HI);
-    t[0] = 0; cat(t, "SLICE "); u_text(sq_slice(sq_held ? (uint32_t)__builtin_ctz(sq_held) : sq_cur) + 1u, u); cat(t, u);
+    t[0] = 0; cat(t, "SLICE "); u_text(sq_slice(sq_step()) + 1u, u); cat(t, u);
     cv_text(232 - text_w(&FONT_L, t), 2, &FONT_L, t, accent);
     if (shown_tick >= 0 && ph >= 0.0f)
         play = (int32_t)(ph * 16.0f) & 15;
@@ -5655,7 +5725,11 @@ static void draw_steps(void)
             cv_rect(x, top + (15 - k) * rh, 11, 1, COL_TEXT_MID), cv_rect(x, top + (15 - k) * rh + rh - 2, 11, 1, COL_TEXT_MID);
             cv_rect(x, top + (15 - k) * rh, 1, rh - 1, COL_TEXT_MID), cv_rect(x + 10, top + (15 - k) * rh, 1, rh - 1, COL_TEXT_MID);
         }
-        cv_rect(x, top + (15 - sl) * rh, 11, rh - 1, on ? accent : sl == k ? COL_TEXT_DIM : COL_TEXT_HI);
+        {                                         /* (its gate: the block's width; its level: its height) */
+            uint32_t gl = sq_gl((uint32_t)k);
+            int32_t w = 11 - (int32_t)(gl >> 4) * 9 / 7, bh = rh - 1 - (int32_t)(gl & 7u) * 3 / 7;
+            cv_rect(x, top + (15 - sl) * rh + (rh - 1 - bh), w, bh, on ? accent : sl == k && !gl ? COL_TEXT_DIM : COL_TEXT_HI);
+        }
         if (k == play)
             cv_rect(x, top + 16 * rh + 4, 11, 4, COL_TEXT_HI);
     }
@@ -6192,6 +6266,12 @@ int app_expect(const char *what, int *got)
         *got = sq_cur + 1;
     else if (!strcmp(what, "sqslice"))
         *got = (int)sq_slice(sq_cur) + 1;
+    else if (!strcmp(what, "sqpitch"))
+        *got = bp_st[0][sq_cur] == bp_st[1][sq_cur] ? bp_st[0][sq_cur] : 99;
+    else if (!strcmp(what, "sqgate"))             /* the gate, 1..8 eighths of the step; the level's cut, 0..7 */
+        *got = 8 - (int)(sq_gl(sq_cur) >> 4);
+    else if (!strcmp(what, "sqlevel"))
+        *got = (int)(sq_gl(sq_cur) & 7u);
     else if (!strcmp(what, "sqmoved"))
         *got = (int)__builtin_popcount(sq_moved());
     else if (!strcmp(what, "kslice"))             /* what Break 1 plays at the step picked */
